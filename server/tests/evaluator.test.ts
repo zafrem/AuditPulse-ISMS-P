@@ -12,6 +12,8 @@ import { createInitialPostureSnapshot, validatePosturePatch } from '../src/engin
 import { INITIAL_RULES } from '../src/engine/rules.js';
 import { evaluateRule, runDeterministicEvaluation } from '../src/engine/evaluator.js';
 import { mergeFacts } from '../src/engine/merge.js';
+import { runCollectorAgent } from '../../agents/src/baseAgent.js';
+import { CollectorSkip } from '../../agents/src/collect.js';
 import { aggregateAgentFacts } from '../src/engine/aggregator.js';
 import { parseStructuredConfig, runCloudConnectorMock } from '../src/engine/configParser.js';
 import { INITIAL_LAW_BASELINES, loadLocalMarkdownLaws, readLawMarkdownContent, syncLawsAndProposeDraft } from '../src/engine/lawSync.js';
@@ -673,4 +675,109 @@ test('출처 우선순위: 자동 수집값은 사유 코드 없이 수동 덮�
   // 6) 기본값은 동일 값이라도 사람이 입력하면 실제 입력으로 승격
   const confirmed = mergeFacts(current, { 'tech.tls_min_version': manual('TLS_1_2') }, { actor: 'alice', now });
   assert.equal(confirmed.facts['tech.tls_min_version'].source, 'WEB_FORM');
+});
+
+test('실수집 에이전트 E2E: 수집기별 상태가 Heartbeat로 전달되고, 판단 불가·실패 항목은 보고되지 않아 UNKNOWN 처리', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auditpulse-e2e-'));
+  const store = new AuditPulseStore(tmpDir);
+  const monitor = new ContinuousMonitor(store, 300);
+  const manager = new AgentManagerCore(store, monitor, 'e2e-enrollment-token');
+  const port = await manager.startGrpcServer(0);
+  try {
+    const result = await runCollectorAgent(
+      {
+        hostIdentifier: 'e2e-host',
+        displayName: 'E2E Host',
+        agentType: 'AGENT_TYPE_HOST_LINUX',
+        networkZone: 'NETWORK_ZONE_INTERNAL_APP',
+        capabilities: ['good', 'skipped', 'broken'],
+        labels: {},
+        collectors: [
+          {
+            name: 'good',
+            run: () => [
+              { factKey: 'tech.tls_min_version', collectorName: 'good', targetResource: 't', value: 'TLS_1_2', valueKind: 'enum', rawSnapshotForHash: {} },
+            ],
+          },
+          { name: 'skipped', run: () => { throw new CollectorSkip('NOT_CONFIGURED'); } },
+          { name: 'broken', run: () => { throw new Error('boom'); } },
+        ],
+      },
+      { once: true, address: `127.0.0.1:${port}`, enrollmentToken: 'e2e-enrollment-token' },
+    );
+    assert.equal(result.acceptedCount, 1);
+
+    const agent = store.listAgents().find((a) => a.hostIdentifier === 'e2e-host')!;
+    const byName = Object.fromEntries(agent.collectors.map((c) => [c.collectorName, c]));
+    assert.equal(byName.good.state, 'COLLECTOR_STATE_OK');
+    assert.equal(byName.skipped.state, 'COLLECTOR_STATE_WARNING');
+    assert.equal(byName.skipped.errorCode, 'NOT_CONFIGURED');
+    assert.equal(byName.broken.state, 'COLLECTOR_STATE_ERROR');
+    assert.equal(agent.healthState, 'AGENT_HEALTH_STATE_DEGRADED');
+
+    // 보고된 팩트만 반영: 수집되지 않은 MFA는 에이전트 값이 없다
+    const posture = store.getCurrentPosture();
+    assert.equal(posture.facts['tech.tls_min_version'].source, 'AGENT_GRPC');
+    assert.equal(posture.facts['tech.tls_min_version'].value, 'TLS_1_2');
+    assert.notEqual(posture.facts['tech.admin_mfa_enabled'].source, 'AGENT_GRPC');
+  } finally {
+    manager.stopGrpcServer();
+    monitor.configure({ enabled: false });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('신규 자동수집 규칙: 수집 전에는 UNKNOWN, 값에 따라 PASS/FAIL, 기존 DB에는 누락 규칙만 보충', () => {
+  const ref = new Date();
+  const posture = createInitialPostureSnapshot();
+  const newIds = ['RULE-TECH-013', 'RULE-TECH-014', 'RULE-TECH-015', 'RULE-TECH-016', 'RULE-TECH-017', 'RULE-TECH-018', 'RULE-TECH-019', 'RULE-TECH-020', 'RULE-TECH-021'];
+  // 기본값이 없는 신규 항목은 수집·입력 전까지 판정 불가
+  posture.facts['company.uses_cloud'].value = true;
+  for (const id of newIds) assert.equal(evaluateRule(ruleById(id), posture, ref).status, 'UNKNOWN', id);
+
+  // 클라우드를 쓰지 않으면 클라우드 전용 규칙은 N/A (호스트 규칙은 그대로)
+  posture.facts['company.uses_cloud'].value = false;
+  assert.equal(evaluateRule(ruleById('RULE-TECH-013'), posture, ref).status, 'N/A');
+  assert.equal(evaluateRule(ruleById('RULE-TECH-019'), posture, ref).status, 'UNKNOWN');
+  posture.facts['company.uses_cloud'].value = true;
+
+  const set = (key: string, value: boolean | number) => {
+    posture.facts[key] = { value, source: 'AGENT_GRPC', collectedAt: ref.toISOString() };
+  };
+  set('tech.admin_ports_restricted', false);
+  assert.equal(evaluateRule(ruleById('RULE-TECH-013'), posture, ref).status, 'FAIL');
+  set('tech.admin_ports_restricted', true);
+  assert.equal(evaluateRule(ruleById('RULE-TECH-013'), posture, ref).status, 'PASS');
+  set('tech.unused_credential_max_days', 91);
+  assert.equal(evaluateRule(ruleById('RULE-TECH-016'), posture, ref).status, 'FAIL');
+  set('tech.unused_credential_max_days', 90);
+  assert.equal(evaluateRule(ruleById('RULE-TECH-016'), posture, ref).status, 'PASS');
+
+  // 숫자 항목은 값이 클수록 취약: 여러 에이전트 중 최댓값으로 집계
+  const obs = (id: string, v: number) => ({
+    agentId: id, displayName: id, hostIdentifier: id, networkZone: 'Z', factKey: 'tech.unused_credential_max_days',
+    collectorName: 'c', targetResource: 't', collectedAt: ref.toISOString(), evidenceSha256: '', value: v,
+  });
+  assert.equal(aggregateAgentFacts([obs('a', 10), obs('b', 200)], ref).factUpdates['tech.unused_credential_max_days'].value, 200);
+
+  // 마이그레이션: 기존 DB에서 규칙이 빠져 있으면 재시작(재오픈) 시 보충, 이미 있는 규칙은 건드리지 않음
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auditpulse-migrate-'));
+  try {
+    const store = new AuditPulseStore(tmpDir);
+    const total = store.getAllRules().length;
+    assert.equal(total, INITIAL_RULES.length);
+    const rule = store.getAllRules().find((r) => r.ruleId === 'RULE-TECH-021')!;
+    store.upsertRule({ ...ruleById('RULE-TECH-010'), version: 'custom-rev', status: 'ACTIVE' });
+    (store as unknown as { db: { prepare: (s: string) => { run: (...a: unknown[]) => void } } }).db
+      .prepare('DELETE FROM rules WHERE rule_id = ?')
+      .run(rule.ruleId);
+    assert.equal(store.getAllRules().length, total - 1);
+
+    const reopened = new AuditPulseStore(tmpDir);
+    assert.equal(reopened.getAllRules().length, total);
+    assert.equal(reopened.getAllRules().find((r) => r.ruleId === 'RULE-TECH-010')?.version, 'custom-rev');
+    assert.ok(reopened.getAuditLogs(10).some((l) => l.action === 'RULESET_MIGRATED'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

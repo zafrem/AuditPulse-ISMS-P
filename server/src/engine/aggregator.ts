@@ -12,6 +12,8 @@ const MAX_IS_WORST_KEYS = new Set<string>([
   'tech.terminated_account_revoked_within_hours',
   'tech.vulnerability_scan_interval_days',
   'tech.backup_recovery_tested_within_days',
+  'tech.unused_credential_max_days',
+  'tech.iam_access_key_max_age_days',
 ]);
 
 // 보안 등급 Enum 순위 (숫자가 낮을수록 취약)

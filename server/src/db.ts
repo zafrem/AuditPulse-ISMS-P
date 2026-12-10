@@ -131,6 +131,17 @@ export class AuditPulseStore {
         this.upsertRule(rule);
       }
       this.setMeta('ruleset_version', INITIAL_RULESET_VERSION);
+    } else {
+      // 기존 DB 마이그레이션: 새로 추가된 내장 규칙만 보충한다. (이미 있는 규칙·승인된 개정은 덮어쓰지 않음)
+      const existing = new Set(this.getAllRules().map((r) => r.ruleId));
+      const missing = INITIAL_RULES.filter((r) => !existing.has(r.ruleId));
+      for (const rule of missing) {
+        this.upsertRule(rule);
+      }
+      if (missing.length > 0) {
+        this.setMeta('ruleset_version', INITIAL_RULESET_VERSION);
+        this.addAuditLog('SYSTEM', 'RULESET_MIGRATED', INITIAL_RULESET_VERSION, `내장 규칙 ${missing.length}건 추가: ${missing.map((r) => r.ruleId).join(', ')}`);
+      }
     }
 
     const lawCount = this.db.prepare('SELECT COUNT(*) as cnt FROM law_baselines').get() as { cnt: number };

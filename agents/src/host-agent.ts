@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { runCollectorAgent, type AgentDefinition } from './baseAgent.js';
+import { hostCollectors } from './collectors/host.js';
+import { isDemoMode } from './collect.js';
 
 function inspectLocalPasswordPolicy(): { minLength: number; complexityTypes: number; sourceFile: string } {
   try {
@@ -16,7 +18,8 @@ function inspectLocalPasswordPolicy(): { minLength: number; complexityTypes: num
   return { minLength: 10, complexityTypes: 3, sourceFile: `${os.platform()}-local-policy` };
 }
 
-export function createHostAgentDefinition(drift = false): AgentDefinition {
+/** 데모/시연 전용: 고정값(및 --drift 시 취약 상태)을 보고한다. 실제 환경 점검이 아니다. */
+export function createHostDemoDefinition(drift = false): AgentDefinition {
   const host = os.hostname();
   const agentType = os.platform() === 'darwin' ? 'AGENT_TYPE_HOST_MACOS' : 'AGENT_TYPE_HOST_LINUX';
 
@@ -31,7 +34,10 @@ export function createHostAgentDefinition(drift = false): AgentDefinition {
       role: 'was-server',
       platform: os.platform(),
     },
-    collect: () => {
+    collectors: [
+      {
+        name: 'demo',
+        run: () => {
       const pw = inspectLocalPasswordPolicy();
       const tlsVersion = drift ? 'TLS_1_0' : 'TLS_1_2';
       const antimalwareUpToDate = !drift;
@@ -86,14 +92,31 @@ export function createHostAgentDefinition(drift = false): AgentDefinition {
           rawSnapshotForHash: { host, lastRestoreVerifiedDaysAgo: 60 },
         },
       ];
-    },
+        },
+      },
+    ],
+  };
+}
+
+/** 실수집 Host 에이전트: 로컬 PAM/웹서버 설정, 백신 상태, 점검 결과 파일을 읽는다. 판단 불가 항목은 보고하지 않는다. */
+export function createHostAgentDefinition(): AgentDefinition {
+  const host = os.hostname();
+  const agentType = os.platform() === 'darwin' ? 'AGENT_TYPE_HOST_MACOS' : 'AGENT_TYPE_HOST_LINUX';
+  return {
+    hostIdentifier: process.env.AGENT_HOST_ID ?? `app-host-${host}`,
+    displayName: `Host Agent (${host})`,
+    agentType,
+    networkZone: process.env.AGENT_NETWORK_ZONE ?? 'NETWORK_ZONE_INTERNAL_APP',
+    capabilities: ['host_pam', 'host_tls', 'host_edr', 'host_vuln_scan', 'host_backup', 'host_ssh', 'host_time', 'host_firewall'],
+    labels: { platform: os.platform(), mode: 'live' },
+    collectors: hostCollectors(),
   };
 }
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const drift = process.argv.includes('--drift') || process.env.AGENT_DRIFT === 'true';
-  runCollectorAgent(createHostAgentDefinition(drift)).catch((err) => {
+  runCollectorAgent(isDemoMode() ? createHostDemoDefinition(drift) : createHostAgentDefinition()).catch((err) => {
     console.error('[Host Agent] 실행 실패:', err);
     process.exit(1);
   });

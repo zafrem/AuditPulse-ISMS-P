@@ -324,11 +324,12 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
                                 min={field.min}
                                 max={field.max}
                                 step={field.type === 'integer' ? 1 : 0.1}
-                                value={typeof val === 'number' ? val : 0}
+                                value={typeof val === 'number' ? val : ''}
+                                placeholder={val === null || val === undefined ? '미수집·미입력' : undefined}
                                 onChange={(e) => {
                                   const raw = e.target.value;
                                   const num = field.type === 'integer' ? parseInt(raw, 10) : parseFloat(raw);
-                                  setValues((p) => ({ ...p, [field.key]: Number.isNaN(num) ? 0 : num }));
+                                  setValues((p) => ({ ...p, [field.key]: Number.isNaN(num) ? null : num }));
                                 }}
                               />
                               {field.unit && <span className="unit-label">{field.unit}</span>}

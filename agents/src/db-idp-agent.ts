@@ -1,6 +1,8 @@
 import { runCollectorAgent, type AgentDefinition } from './baseAgent.js';
+import { isDemoMode } from './collect.js';
 
-export function createDbIdpAgentDefinition(drift = false): AgentDefinition {
+/** 데모/시연 전용: 고정값(및 --drift 시 취약 상태)을 보고한다. 실제 환경 점검이 아니다. */
+export function createDbIdpDemoDefinition(drift = false): AgentDefinition {
   return {
     hostIdentifier: 'prod-db-idp-01',
     displayName: 'DB·IdP Agent (Core PII DB & IAM)',
@@ -12,7 +14,10 @@ export function createDbIdpAgentDefinition(drift = false): AgentDefinition {
       tier: 'pii-database',
       idp: 'corp-sso',
     },
-    collect: () => {
+    collectors: [
+      {
+        name: 'demo',
+        run: () => {
       // 개인정보 원문은 절대 수집하지 않고 설정/메타데이터 상태만 보고
       const logRetentionDays = drift ? 365 : 730;
       const encryptedFields = drift
@@ -69,14 +74,21 @@ export function createDbIdpAgentDefinition(drift = false): AgentDefinition {
           rawSnapshotForHash: { purgeBatchEnabled: true, maxRetentionGraceDays: 5 },
         },
       ];
-    },
+        },
+      },
+    ],
   };
 }
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const drift = process.argv.includes('--drift') || process.env.AGENT_DRIFT === 'true';
-  runCollectorAgent(createDbIdpAgentDefinition(drift)).catch((err) => {
+  if (!isDemoMode()) {
+    // DB·IdP 실수집 커넥터는 아직 구현되지 않았다. 고정값을 실제 현황처럼 보고하지 않도록 데모 모드에서만 실행한다.
+    console.error('[DB·IdP Agent] 실수집 커넥터 미구현: 시연 데이터가 필요하면 --demo 로 실행하세요.');
+    process.exit(2);
+  }
+  runCollectorAgent(createDbIdpDemoDefinition(drift)).catch((err) => {
     console.error('[DB·IdP Agent] 실행 실패:', err);
     process.exit(1);
   });

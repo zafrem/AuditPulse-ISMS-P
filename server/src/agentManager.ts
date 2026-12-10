@@ -283,7 +283,9 @@ export class AgentManagerCore {
     // 에이전트 상태 갱신
     this.store.upsertAgent({
       ...agent,
-      healthState: 'AGENT_HEALTH_STATE_ONLINE',
+      // 에이전트가 보고한 DEGRADED 상태는 유지하고, OFFLINE이었던 경우만 복귀시킨다.
+      healthState:
+        agent.healthState === 'AGENT_HEALTH_STATE_OFFLINE' ? 'AGENT_HEALTH_STATE_ONLINE' : agent.healthState,
       lastHeartbeatAt: now,
       lastReportAt: now,
     });

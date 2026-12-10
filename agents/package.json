@@ -9,9 +9,21 @@
     "start:host": "tsx src/host-agent.ts",
     "start:db-idp": "tsx src/db-idp-agent.ts",
     "start:all": "concurrently -n CLOUD,HOST,DB-IDP -c cyan,yellow,magenta \"npm run start:cloud\" \"npm run start:host\" \"npm run start:db-idp\"",
-    "once:all": "tsx src/run-all-once.ts"
+    "once:all": "tsx src/run-all-once.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "start:all:demo": "AGENT_DEMO=true npm run start:all"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudtrail": "^3.1188.0",
+    "@aws-sdk/client-ec2": "^3.1188.0",
+    "@aws-sdk/client-elastic-load-balancing-v2": "^3.1188.0",
+    "@aws-sdk/client-guardduty": "^3.1188.0",
+    "@aws-sdk/client-iam": "^3.1188.0",
+    "@aws-sdk/client-kms": "^3.1188.0",
+    "@aws-sdk/client-rds": "^3.1188.0",
+    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/client-s3-control": "^3.1188.0",
+    "@aws-sdk/client-sts": "^3.1188.0",
     "@grpc/grpc-js": "^1.12.6",
     "@grpc/proto-loader": "^0.7.13"
   },

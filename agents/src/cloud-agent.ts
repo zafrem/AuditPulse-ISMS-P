@@ -1,6 +1,11 @@
+import os from 'node:os';
 import { runCollectorAgent, type AgentDefinition } from './baseAgent.js';
+import { isDemoMode } from './collect.js';
+import { AWS_COLLECTOR_NAMES, awsCollectors, createAwsClients, type AwsClients } from './collectors/aws.js';
 
-export function createCloudAgentDefinition(drift = false): AgentDefinition {
+
+/** 데모/시연 전용: 고정값(및 --drift 시 취약 상태)을 보고한다. 실제 환경 점검이 아니다. */
+export function createCloudDemoDefinition(drift = false): AgentDefinition {
   return {
     hostIdentifier: 'aws-prod-ap-northeast-2',
     displayName: 'Cloud Agent (AWS Prod VPC)',
@@ -12,7 +17,10 @@ export function createCloudAgentDefinition(drift = false): AgentDefinition {
       provider: 'aws',
       region: 'ap-northeast-2',
     },
-    collect: () => {
+    collectors: [
+      {
+        name: 'demo',
+        run: () => {
       const mfaEnabled = !drift;
       const publicBlocked = !drift;
       const retentionDays = 730;
@@ -98,14 +106,41 @@ export function createCloudAgentDefinition(drift = false): AgentDefinition {
           rawSnapshotForHash: { kmsKeyRotation: true, encryptedFields },
         },
       ];
-    },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * 실수집 Cloud(AWS) 에이전트. 읽기 전용 IAM 권한만 필요하다.
+ *  - iam:GetAccountPasswordPolicy, iam:GenerateCredentialReport, iam:GetCredentialReport, iam:GetAccountSummary
+ *  - sts:GetCallerIdentity, s3:GetAccountPublicAccessBlock, s3:GetLifecycleConfiguration
+ *  - cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus
+ *  - elasticloadbalancing:DescribeLoadBalancers, elasticloadbalancing:DescribeListeners
+ *  - ec2:DescribeNetworkInterfaces, ec2:DescribeSecurityGroups, ec2:DescribeVolumes, ec2:GetEbsEncryptionByDefault
+ *  - rds:DescribeDBInstances, kms:ListKeys, kms:DescribeKey, kms:GetKeyRotationStatus
+ *  - guardduty:ListDetectors, guardduty:GetDetector
+ * (대상은 AWS_REGION 한 개 리전이다. 여러 리전은 리전별로 에이전트를 실행하며, 서버가 최악값으로 집계한다.)
+ * 값을 판단할 수 없는 항목은 보고하지 않으며(서버에서 UNKNOWN), 수집기별 상태는 Heartbeat로 전달된다.
+ */
+export function createCloudAgentDefinition(clients: AwsClients = createAwsClients()): AgentDefinition {
+  const region = process.env.AWS_REGION ?? 'ap-northeast-2';
+  return {
+    hostIdentifier: process.env.AGENT_HOST_ID ?? `aws-${region}`,
+    displayName: `Cloud Agent (AWS ${region})`,
+    agentType: 'AGENT_TYPE_CLOUD_AWS',
+    networkZone: 'NETWORK_ZONE_CLOUD_VPC',
+    capabilities: [...AWS_COLLECTOR_NAMES],
+    labels: { provider: 'aws', region, mode: 'live', reporter: os.hostname() },
+    collectors: awsCollectors(clients),
   };
 }
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const drift = process.argv.includes('--drift') || process.env.AGENT_DRIFT === 'true';
-  runCollectorAgent(createCloudAgentDefinition(drift)).catch((err) => {
+  runCollectorAgent(isDemoMode() ? createCloudDemoDefinition(drift) : createCloudAgentDefinition()).catch((err) => {
     console.error('[Cloud Agent] 실행 실패:', err);
     process.exit(1);
   });

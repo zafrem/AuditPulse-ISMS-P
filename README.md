@@ -21,10 +21,10 @@ npm install
 npm run build
 npm start
 
-# 3. (별도 터미널) 3개 분산 에이전트(Cloud / Host / DB·IdP)로 Protobuf 수집 전송
-npm run agents:once    # 3개 에이전트 일괄 1회 수집 후 종료
-# 또는 상시 연결 모드 (Heartbeat + 원격 즉시 수집 명령 수신)
-npm run agents
+# 3. (별도 터미널) 분산 에이전트 실행
+npm run agents:once    # 시연용 데모 데이터로 3개 에이전트 일괄 1회 수집 후 종료 (실제 환경 점검 아님)
+npm run agents:demo    # 시연용 데모 데이터 상시 연결 모드
+npm run agents         # 실수집 모드 (Cloud: AWS 읽기 전용 API / Host: 로컬 설정 점검). DB·IdP는 미구현
 ```
 
 개발 모드(API `4000` + Vite `5173` 핫 리로드):
@@ -36,6 +36,22 @@ npm run dev
 ```bash
 npm test
 ```
+
+## 실수집 에이전트
+기본 실행은 실제 환경을 점검하며, **판단할 수 없는 항목은 값을 만들어 보고하지 않습니다**(서버에서 `UNKNOWN` 처리). 수집기별 상태(OK/WARNING/ERROR)는 Heartbeat로 전달되어 대시보드 에이전트 화면에서 확인할 수 있습니다.
+
+| 에이전트 | 수집 항목 | 비고 |
+| --- | --- | --- |
+| Cloud (AWS) | 비밀번호 정책, 루트·콘솔 사용자 MFA, S3 계정 퍼블릭 차단, CloudTrail 보관기간(S3 수명주기), 외부 LB 최소 TLS | 기본 AWS 자격증명 체인, **읽기 전용** 권한만 필요 (`AWS_REGION`) |
+| Host (Linux) | pwquality 비밀번호 정책, nginx/Apache TLS 프로토콜, ClamAV 시그니처 최신성 | 백신이 ClamAV가 아니면 `AGENT_ANTIMALWARE_CHECK_CMD`(종료코드 0=정상) 지정 |
+| Cloud (AWS) 확장 | 보안그룹 관리·DB 포트 인터넷 개방, EBS·RDS 저장 암호화, KMS 키 자동 교체, 미사용 자격증명·액세스 키 사용 기간, GuardDuty 활성화 | 단일 리전 기준. 여러 리전은 `AWS_REGION`별로 에이전트를 실행(서버가 최악값 집계) |
+| Host 확장 | SSH root 직접 로그인(`PermitRootLogin`), NTP 시각 동기화(`timedatectl`), 방화벽(firewalld/ufw) | 지시어·도구가 없으면 판단 불가로 보고하지 않음 |
+| Host (점검 결과) | 취약점 점검·백업 복구 테스트 경과일 | `AGENT_VULN_SCAN_REPORT_PATH`(JSON `scannedAt` 또는 파일 mtime), `AGENT_BACKUP_RESTORE_REPORT_PATH`(JSON `restoredAt`) |
+| DB·IdP | (미구현) | 시연 데이터는 `--demo`로만 실행 |
+
+> 확장 규칙(`RULE-TECH-013`~`021`)의 통제항목 코드는 공식 인증기준 대조 전까지 `TBD`이고 법령 근거는 비어 있습니다. 미사용 자격증명·키 교체 임계값(90일)은 내부 기준 예시이며 정책에 맞게 조정하세요. 이 항목들은 기본값이 없어 수집·입력 전에는 `UNKNOWN`입니다.
+
+> CloudTrail 보관기간은 AWS 관리 이벤트 로그 기준이며 애플리케이션 접속기록과 다릅니다. 접속기록 보관기간은 별도 수집원(DB·애플리케이션)이 필요합니다.
 
 ## 환경변수 설정 (선택)
 `.env.example`을 참고하여 필요 시 환경변수를 지정할 수 있습니다.

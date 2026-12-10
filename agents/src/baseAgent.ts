@@ -5,19 +5,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
+import { runCollectors, type AgentObservationInput, type Collector, type CollectorHealthReport } from './collect.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const PROTO_PATH = path.resolve(__dirname, '..', '..', 'proto', 'auditpulse_agent.proto');
 
-export interface AgentObservationInput {
-  factKey: string;
-  collectorName: string;
-  targetResource: string;
-  value: boolean | number | string | string[];
-  valueKind: 'bool' | 'int' | 'double' | 'enum' | 'list' | 'date';
-  rawSnapshotForHash: unknown;
-}
+export type { AgentObservationInput } from './collect.js';
 
 export interface AgentDefinition {
   hostIdentifier: string;
@@ -26,7 +20,8 @@ export interface AgentDefinition {
   networkZone: string;
   capabilities: string[];
   labels: Record<string, string>;
-  collect: () => Promise<AgentObservationInput[]> | AgentObservationInput[];
+  /** 항목별로 독립 실행되는 수집기. 실패한 수집기의 팩트는 보고하지 않고 상태만 Heartbeat로 알린다. */
+  collectors: Collector[];
 }
 
 function toProtoObservation(obs: AgentObservationInput, collectedAt: string) {
@@ -130,8 +125,8 @@ export async function runCollectorAgent(
 
   const client = createGrpcClient(address);
 
-  // 1. RegisterAgent RPC
-  const regRes = await unaryCall<{
+  // 1. RegisterAgent RPC (세션 토큰 만료·거부 시 재등록에도 재사용)
+  type RegisterResponse = {
     agent_id: string;
     agent_session_token: string;
     initial_policy: {
@@ -139,51 +134,82 @@ export async function runCollectorAgent(
       heartbeat_interval_seconds: number;
       default_collect_interval_seconds: number;
     };
-  }>(client, 'RegisterAgent', {
-    enrollment_token: enrollmentToken,
-    host_identifier: def.hostIdentifier,
-    display_name: def.displayName,
-    agent_type: def.agentType,
-    network_zone: def.networkZone,
-    agent_version: '0.1.0',
-    os_name: os.platform(),
-    os_version: os.release(),
-    capabilities: def.capabilities,
-    labels: def.labels,
-  });
-
-  const agentId = regRes.agent_id;
-  const policyVersion = regRes.initial_policy?.policy_version || 'policy-2026.1';
+  };
+  let agentId = '';
+  let policyVersion = 'policy-2026.1';
   const authMeta = new grpc.Metadata();
-  authMeta.set('authorization', `Bearer ${regRes.agent_session_token}`);
+  const register = async (): Promise<RegisterResponse> => {
+    const res = await unaryCall<RegisterResponse>(client, 'RegisterAgent', {
+      enrollment_token: enrollmentToken,
+      host_identifier: def.hostIdentifier,
+      display_name: def.displayName,
+      agent_type: def.agentType,
+      network_zone: def.networkZone,
+      agent_version: '0.1.0',
+      os_name: os.platform(),
+      os_version: os.release(),
+      capabilities: def.capabilities,
+      labels: def.labels,
+    });
+    agentId = res.agent_id;
+    policyVersion = res.initial_policy?.policy_version || policyVersion;
+    authMeta.set('authorization', `Bearer ${res.agent_session_token}`);
+    return res;
+  };
+  const regRes = await register();
+
+  /** 인증 오류(UNAUTHENTICATED: 토큰 만료 등) 시 한 번 재등록 후 재시도 */
+  const authed = async <T>(method: string, makeReq: () => unknown): Promise<T> => {
+    try {
+      return await unaryCall<T>(client, method, makeReq(), authMeta);
+    } catch (err) {
+      if ((err as grpc.ServiceError).code !== grpc.status.UNAUTHENTICATED) throw err;
+      console.log(`[${def.displayName}] 세션 인증 실패 → 재등록 후 재시도`);
+      await register();
+      return unaryCall<T>(client, method, makeReq(), authMeta);
+    }
+  };
 
   console.log(`[${def.displayName}] 등록 완료 → agent_id=${agentId} (manager=${address})`);
 
+  let lastHealth: CollectorHealthReport[] = [];
+
   const collectAndReport = async (commandId = '') => {
     const now = new Date().toISOString();
-    const collected = await def.collect();
-    const reportId = `rep-${agentId}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const { observations, health } = await runCollectors(def.collectors);
+    lastHealth = health;
+    for (const h of health.filter((x) => x.state !== 'COLLECTOR_STATE_OK')) {
+      console.warn(`[${def.displayName}] 수집기 ${h.collectorName}: ${h.state} (${h.errorCode})`);
+    }
 
-    const reportRes = await unaryCall<{
+    // 수집된 팩트가 없으면 보고하지 않는다 (판단 불가 항목은 서버에서 UNKNOWN 처리)
+    if (observations.length === 0) {
+      return {
+        report_id: '',
+        accepted_count: 0,
+        rejected_count: 0,
+        evaluation_triggered: false,
+        evaluation_run_id: '',
+        rejections: [] as Array<{ fact_key: string; detail: string }>,
+      };
+    }
+
+    const reportId = `rep-${agentId}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const reportRes = await authed<{
       report_id: string;
       accepted_count: number;
       rejected_count: number;
       evaluation_triggered: boolean;
       evaluation_run_id: string;
       rejections: Array<{ fact_key: string; detail: string }>;
-    }>(
-      client,
-      'ReportFacts',
-      {
-        report_id: reportId,
-        agent_id: agentId,
-        policy_version: policyVersion,
-        reported_at: now,
-        command_id: commandId,
-        observations: collected.map((c) => toProtoObservation(c, now)),
-      },
-      authMeta,
-    );
+    }>('ReportFacts', () => ({
+      report_id: reportId,
+      agent_id: agentId,
+      policy_version: policyVersion,
+      reported_at: now,
+      command_id: commandId,
+      observations: observations.map((c: AgentObservationInput) => toProtoObservation(c, now)),
+    }));
 
     console.log(
       `[${def.displayName}] ReportFacts 전송 완료 → 수용=${reportRes.accepted_count}건, 거부=${reportRes.rejected_count}건, 평가ID=${reportRes.evaluation_run_id || '-'}`,
@@ -193,27 +219,24 @@ export async function runCollectorAgent(
 
   const sendHeartbeat = async () => {
     const now = new Date().toISOString();
-    const hbRes = await unaryCall<{
+    const failing = lastHealth.filter((h) => h.state === 'COLLECTOR_STATE_ERROR').length;
+    const hbRes = await authed<{
       commands: Array<{ command_id: string; type: string }>;
-    }>(
-      client,
-      'Heartbeat',
-      {
-        agent_id: agentId,
-        agent_version: '0.1.0',
-        health_state: 'AGENT_HEALTH_STATE_ONLINE',
-        active_policy_version: policyVersion,
-        timestamp: now,
-        uptime_seconds: Math.floor(os.uptime()),
-        collectors: def.capabilities.map((cap) => ({
-          collector_name: cap,
-          state: 'COLLECTOR_STATE_OK',
-          last_collected_at: now,
-          error_code: '',
-        })),
-      },
-      authMeta,
-    );
+    }>('Heartbeat', () => ({
+      agent_id: agentId,
+      agent_version: '0.1.0',
+      // 수집기가 하나라도 오류면 DEGRADED로 알린다
+      health_state: failing > 0 ? 'AGENT_HEALTH_STATE_DEGRADED' : 'AGENT_HEALTH_STATE_ONLINE',
+      active_policy_version: policyVersion,
+      timestamp: now,
+      uptime_seconds: Math.floor(os.uptime()),
+      collectors: lastHealth.map((h) => ({
+        collector_name: h.collectorName,
+        state: h.state,
+        last_collected_at: h.lastCollectedAt,
+        error_code: h.errorCode,
+      })),
+    }));
 
     for (const cmd of hbRes.commands ?? []) {
       if (cmd.type === 'COMMAND_TYPE_COLLECT_NOW') {

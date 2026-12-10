@@ -1,6 +1,6 @@
 import type { EvaluationRule } from '../types.js';
 
-export const INITIAL_RULESET_VERSION = '2026.1.0';
+export const INITIAL_RULESET_VERSION = '2026.2.0';
 
 export const INITIAL_RULES: EvaluationRule[] = [
   // =========================================================================
@@ -741,6 +741,199 @@ export const INITIAL_RULES: EvaluationRule[] = [
     remediation: {
       title: '국외이전 법정 고지 및 적법근거(동의/처리방침 공개) 반영',
       action: '이전되는 항목, 이전 국가, 시기 및 방법, 이전받는 자, 거부 방법을 고지하고 적법한 이전 근거를 확보하십시오.',
+    },
+  },
+
+  // =========================================================================
+  // 4. 자동 수집 확장 항목 (통제항목 코드 미확정: TBD)
+  // =========================================================================
+  {
+    ruleId: 'RULE-TECH-013',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '네트워크 접근통제(보안그룹)',
+    title: '관리·DB 포트를 인터넷 전체(0.0.0.0/0)에 개방하지 않음',
+    severity: 'CRITICAL',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.admin_ports_restricted', op: '==', value: true }],
+    },
+    remediation: {
+      title: '보안그룹의 관리·DB 포트 전체 개방 제거',
+      action: 'SSH/RDP/DB 포트의 0.0.0.0/0 및 ::/0 인바운드 규칙을 제거하고 VPN·배스천·허용 IP 대역으로 제한하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-014',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '저장 데이터 암호화(클라우드)',
+    title: '클라우드 디스크(EBS)·DB(RDS) 저장 시 암호화 적용',
+    severity: 'HIGH',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.cloud_volumes_encrypted', op: '==', value: true }],
+    },
+    remediation: {
+      title: '미암호화 EBS/RDS 리소스 암호화',
+      action: 'EBS 기본 암호화를 활성화하고, 미암호화 볼륨·RDS 인스턴스는 암호화 스냅샷 복원 방식으로 전환하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-015',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '암호키 관리(KMS 키 교체)',
+    title: 'KMS 고객관리형 키 자동 교체(로테이션) 적용',
+    severity: 'MEDIUM',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.kms_key_rotation_enabled', op: '==', value: true }],
+    },
+    remediation: {
+      title: 'KMS 키 자동 교체 활성화',
+      action: '고객관리형 대칭키에 대해 자동 키 교체를 활성화하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-016',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '계정 관리(미사용 자격증명)',
+    title: '활성 자격증명 미사용 90일 이내 (내부 기준, 조정 가능)',
+    severity: 'HIGH',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.unused_credential_max_days', op: '<=', value: 90 }],
+    },
+    remediation: {
+      title: '장기 미사용 자격증명 비활성화',
+      action: '90일 이상 사용 이력이 없는 IAM 콘솔 비밀번호·액세스 키를 비활성화하거나 삭제하십시오. (임계값은 내부 정책에 맞게 조정 가능)',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-017',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '계정 관리(액세스 키 교체)',
+    title: 'IAM 액세스 키 사용 기간 90일 이내 (내부 기준, 조정 가능)',
+    severity: 'MEDIUM',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.iam_access_key_max_age_days', op: '<=', value: 90 }],
+    },
+    remediation: {
+      title: 'IAM 액세스 키 교체',
+      action: '90일 이상 교체되지 않은 액세스 키를 교체하고, 가능하면 장기 키 대신 IAM Role을 사용하십시오. (임계값은 내부 정책에 맞게 조정 가능)',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-018',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '이상행위 모니터링(위협 탐지)',
+    title: '위협 탐지 서비스(GuardDuty 등) 활성화',
+    severity: 'MEDIUM',
+    lawReferences: [],
+    applicability: {
+      all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
+    },
+    evaluation: {
+      all: [{ fact: 'tech.threat_detection_enabled', op: '==', value: true }],
+    },
+    remediation: {
+      title: '위협 탐지 서비스 활성화',
+      action: 'GuardDuty를 활성화하거나, 타사 위협 탐지 솔루션을 운영 중이면 사유 코드와 함께 수동으로 값을 입력하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-019',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '서버 접근통제(root 직접 접속)',
+    title: 'SSH root 직접 로그인 차단 (PermitRootLogin no)',
+    severity: 'HIGH',
+    lawReferences: [],
+    evaluation: {
+      all: [{ fact: 'tech.ssh_root_login_disabled', op: '==', value: true }],
+    },
+    remediation: {
+      title: 'SSH root 로그인 차단',
+      action: 'sshd_config 에 PermitRootLogin no 를 설정하고 일반 계정 로그인 후 권한 상승(sudo)을 사용하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-020',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '로그 관리(시각 동기화)',
+    title: '시스템 시각 NTP 동기화',
+    severity: 'MEDIUM',
+    lawReferences: [],
+    evaluation: {
+      all: [{ fact: 'tech.time_sync_enabled', op: '==', value: true }],
+    },
+    remediation: {
+      title: 'NTP 시각 동기화 구성',
+      action: 'chrony 또는 systemd-timesyncd 로 신뢰할 수 있는 NTP 서버와 동기화하십시오.',
+    },
+  },
+  {
+    ruleId: 'RULE-TECH-021',
+    version: '2026.2',
+    status: 'ACTIVE',
+    domain: '2. 보호대책 요구사항',
+    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
+    ismspControlCode: 'TBD',
+    ismspControlName: '네트워크 접근통제(호스트 방화벽)',
+    title: '호스트 방화벽 활성화',
+    severity: 'MEDIUM',
+    lawReferences: [],
+    evaluation: {
+      all: [{ fact: 'tech.host_firewall_enabled', op: '==', value: true }],
+    },
+    remediation: {
+      title: '호스트 방화벽 활성화',
+      action: 'firewalld 또는 ufw 를 활성화하고 필요한 포트만 허용하십시오.',
     },
   },
 ];
