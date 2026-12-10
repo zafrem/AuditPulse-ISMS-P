@@ -199,6 +199,8 @@ export interface RuleDraftProposal {
   diffAfter: string;
   generatedBy: string;
   proposedRule: EvaluationRule;
+  needsManualEdit?: boolean;
+  sourceChange?: { lawId: string; articleNo: string; changeType: 'ADDED' | 'MODIFIED' | 'REMOVED' };
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
@@ -287,4 +289,30 @@ export interface AgentsOverviewResponse {
   agents: AgentNodeView[];
   aggregatedFacts: AggregatedFactSummary[];
   recentReports: AgentReportSummary[];
+}
+
+export interface LawImpactedRule {
+  ruleId: string;
+  title: string;
+  ismspControlCode: string;
+  via: 'RULE_REFERENCE' | 'LAW_ANNOTATION';
+}
+
+export interface LawChange {
+  lawId: string;
+  lawName: string;
+  articleNo: string;
+  title: string;
+  changeType: 'ADDED' | 'MODIFIED' | 'REMOVED';
+  impactedRules: LawImpactedRule[];
+}
+
+export interface LawChangeSet {
+  id: string;
+  lawId: string;
+  lawName: string;
+  detectedAt: string;
+  fromVersion: string;
+  toVersion: string;
+  changes: LawChange[];
 }

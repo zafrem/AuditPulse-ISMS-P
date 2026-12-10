@@ -1,5 +1,20 @@
 import { runCollectorAgent, type AgentDefinition } from './baseAgent.js';
 import { isDemoMode } from './collect.js';
+import { dbIdpCollectors } from './collectors/factsFile.js';
+import os from 'node:os';
+
+/** 실수집 정의: 운영자 점검 도구가 내보낸 설정 메타데이터 JSON 파일을 읽는다 (AGENT_*_FACTS_PATH). */
+export function createDbIdpDefinition(): AgentDefinition {
+  return {
+    hostIdentifier: process.env.AGENT_HOST_ID ?? os.hostname(),
+    displayName: process.env.AGENT_DISPLAY_NAME ?? 'DB·IdP Agent',
+    agentType: 'AGENT_TYPE_DB_INSPECTOR',
+    networkZone: 'NETWORK_ZONE_INTERNAL_DB',
+    capabilities: dbIdpCollectors.map((c) => c.name),
+    labels: { mode: 'facts-file' },
+    collectors: dbIdpCollectors,
+  };
+}
 
 /** 데모/시연 전용: 고정값(및 --drift 시 취약 상태)을 보고한다. 실제 환경 점검이 아니다. */
 export function createDbIdpDemoDefinition(drift = false): AgentDefinition {
@@ -83,12 +98,8 @@ export function createDbIdpDemoDefinition(drift = false): AgentDefinition {
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const drift = process.argv.includes('--drift') || process.env.AGENT_DRIFT === 'true';
-  if (!isDemoMode()) {
-    // DB·IdP 실수집 커넥터는 아직 구현되지 않았다. 고정값을 실제 현황처럼 보고하지 않도록 데모 모드에서만 실행한다.
-    console.error('[DB·IdP Agent] 실수집 커넥터 미구현: 시연 데이터가 필요하면 --demo 로 실행하세요.');
-    process.exit(2);
-  }
-  runCollectorAgent(createDbIdpDemoDefinition(drift)).catch((err) => {
+  const def = isDemoMode() ? createDbIdpDemoDefinition(drift) : createDbIdpDefinition();
+  runCollectorAgent(def).catch((err) => {
     console.error('[DB·IdP Agent] 실행 실패:', err);
     process.exit(1);
   });

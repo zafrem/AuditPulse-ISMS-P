@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, FileText, FlaskConical, RefreshCw, Scale, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
-import type { EvaluationRule, LawBaseline, RuleDraftProposal } from '../types';
+import type { EvaluationRule, LawBaseline, LawChangeSet, RuleDraftProposal } from '../types';
 
 interface LawRulesPanelProps {
   rulesetVersion: string;
@@ -19,6 +19,35 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
   onChanged,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [changeSets, setChangeSets] = useState<LawChangeSet[]>([]);
+  const [coverage, setCoverage] = useState<Awaited<ReturnType<typeof api.getCoverage>> | null>(null);
+  const [editing, setEditing] = useState<Record<string, string>>({});
+  const [editError, setEditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.getLawChanges().then((r) => setChangeSets(r.changeSets)).catch(() => {});
+    api.getCoverage().then(setCoverage).catch(() => {});
+  }, [proposals, baselines]);
+
+  const handleSaveEdit = async (p: RuleDraftProposal) => {
+    setEditError(null);
+    setBusy(true);
+    try {
+      const evaluation = JSON.parse(editing[p.id]);
+      await api.editProposal(p.id, { evaluation });
+      setEditing((prev) => {
+        const next = { ...prev };
+        delete next[p.id];
+        return next;
+      });
+      await onChanged();
+      setNotice('규칙 초안이 검증을 통과해 저장되었습니다. 이제 승인할 수 있습니다.');
+    } catch (err) {
+      setEditError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const [notice, setNotice] = useState<string | null>(null);
   const [markdownDoc, setMarkdownDoc] = useState<{ fileName: string; content: string } | null>(null);
   const [dryRunMap, setDryRunMap] = useState<
@@ -137,6 +166,41 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
                   </div>
                   <p className="text-sm">{p.changeSummary}</p>
 
+                  {p.needsManualEdit && (
+                    <div className="alert alert-warn">
+                      평가 조건을 자동으로 도출하지 못했습니다. 조건(evaluation)을 검토·편집해 저장해야 승인할 수 있습니다.
+                    </div>
+                  )}
+                  {editing[p.id] !== undefined ? (
+                    <div className="stack-sm">
+                      <textarea
+                        className="input"
+                        rows={8}
+                        value={editing[p.id]}
+                        onChange={(e) => setEditing((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      />
+                      {editError && <div className="alert alert-error">{editError}</div>}
+                      <div className="btn-row">
+                        <button className="btn btn-sm btn-primary" onClick={() => handleSaveEdit(p)} disabled={busy}>
+                          검증 후 저장
+                        </button>
+                        <button
+                          className="btn btn-sm btn-outline"
+                          onClick={() => setEditing((prev) => { const n = { ...prev }; delete n[p.id]; return n; })}
+                        >
+                          취소
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      className="btn btn-sm btn-outline"
+                      onClick={() => setEditing((prev) => ({ ...prev, [p.id]: JSON.stringify(p.proposedRule.evaluation, null, 2) }))}
+                    >
+                      조건 편집
+                    </button>
+                  )}
+
                   <div className="diff-grid">
                     <div className="diff-before">
                       <div className="text-xs">변경 전 조항</div>
@@ -159,6 +223,52 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {coverage && (
+        <div className="card">
+          <h3 className="card-title">통제항목 커버리지 및 자동 수집 현황</h3>
+          <p className="text-sm">
+            활성 규칙 {coverage.totalRules}건 — 완전 자동 {coverage.ruleAutomation.auto} · 일부 자동 {coverage.ruleAutomation.partial} · 수동 입력{' '}
+            {coverage.ruleAutomation.manual}
+          </p>
+          {coverage.masterLoaded ? (
+            <p className="text-sm">
+              공식 통제항목 {coverage.masterCount}개 중 {coverage.covered}개 연결 ({coverage.coveragePercent}%)
+            </p>
+          ) : (
+            <p className="text-sm text-muted">
+              공식 통제항목 목록(<code>docs/ismsp-controls.csv</code>)이 없어 커버리지와 통제코드 검증을 계산할 수 없습니다.
+            </p>
+          )}
+          {coverage.unverifiedRules.length > 0 && (
+            <p className="text-xs text-muted">통제코드 미검증 규칙 {coverage.unverifiedRules.length}건 (TBD 또는 목록에 없는 코드)</p>
+          )}
+          {coverage.invalidRules.length > 0 && <div className="alert alert-error">스키마 검증 실패 규칙 {coverage.invalidRules.length}건</div>}
+        </div>
+      )}
+
+      {/* 조문 변경 이력 / 영향도 리포트 */}
+      {changeSets.length > 0 && (
+        <div className="card">
+          <h3 className="card-title">법령 조문 변경 이력 및 영향 규칙</h3>
+          {changeSets.slice(0, 5).map((set) => (
+            <div key={set.id} className="stack-sm">
+              <strong>{set.lawName}</strong>{' '}
+              <span className="text-xs text-muted">
+                {new Date(set.detectedAt).toLocaleString()} · {set.fromVersion} → {set.toVersion}
+              </span>
+              <ul>
+                {set.changes.map((c) => (
+                  <li key={c.articleNo} className="text-sm">
+                    <span className="badge">{c.changeType}</span> {c.articleNo} {c.title} →{' '}
+                    {c.impactedRules.length > 0 ? c.impactedRules.map((r) => r.ruleId).join(', ') : '영향 규칙 없음'}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </div>
       )}
 

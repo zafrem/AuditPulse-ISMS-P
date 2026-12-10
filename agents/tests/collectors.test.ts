@@ -374,3 +374,41 @@ test('Host: sshd_config(Include·Match 처리) 와 ufw 방화벽', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- DB·IdP 팩트 파일 수집기 ----
+import { collectFromFactsFile, DBIDP_COLLECTOR_SPECS } from '../src/collectors/factsFile.js';
+import fsSync from 'node:fs';
+import osSync from 'node:os';
+import pathSync from 'node:path';
+
+test('DB·IdP 팩트 파일: 허용 키만 보고, 오래된/잘못된 파일은 추측 없이 건너뜀', () => {
+  const dir = fsSync.mkdtempSync(pathSync.join(osSync.tmpdir(), 'ap-facts-'));
+  const spec = DBIDP_COLLECTOR_SPECS.find((s) => s.name === 'db_audit_log')!;
+  const file = pathSync.join(dir, 'audit.json');
+  const now = new Date('2026-06-10T00:00:00Z');
+  const write = (o: unknown) => fsSync.writeFileSync(file, JSON.stringify(o));
+  const prev = process.env[spec.envVar];
+  process.env[spec.envVar] = file;
+  try {
+    write({ observedAt: '2026-06-09T12:00:00Z', target: 'postgres://db1', facts: {
+      'tech.access_log_retention_days': 730, 'tech.access_log_monthly_audit_enabled': true, 'tech.admin_mfa_enabled': true } });
+    const obs = collectFromFactsFile(spec, now);
+    assert.deepEqual(obs.map((o) => o.factKey).sort(), ['tech.access_log_monthly_audit_enabled', 'tech.access_log_retention_days']);
+
+    write({ observedAt: '2026-05-01T00:00:00Z', facts: { 'tech.access_log_retention_days': 730 } });
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACTS_FILE_STALE' });
+    write({ facts: { 'tech.access_log_retention_days': 730 } });
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACTS_FILE_NO_OBSERVED_AT' });
+    write({ observedAt: '2026-06-09T12:00:00Z', facts: { 'tech.access_log_retention_days': '730' } });
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACT_TYPE_INVALID' });
+    write({ observedAt: '2026-06-09T12:00:00Z', facts: { 'tech.unknown': 1 } });
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACTS_FILE_EMPTY' });
+    fsSync.rmSync(file);
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACTS_FILE_MISSING' });
+    delete process.env[spec.envVar];
+    assert.throws(() => collectFromFactsFile(spec, now), { code: 'FACTS_FILE_NOT_CONFIGURED' });
+  } finally {
+    if (prev === undefined) delete process.env[spec.envVar]; else process.env[spec.envVar] = prev;
+    fsSync.rmSync(dir, { recursive: true, force: true });
+  }
+});

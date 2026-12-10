@@ -249,6 +249,17 @@ export interface RuleDraftProposal {
   diffAfter: string;
   generatedBy: 'OPENAI_LLM' | 'RULE_DIFF_ENGINE';
   proposedRule: EvaluationRule;
+  /** 이 초안을 만든 법령 조문 변경 (조항 단위 Diff 파이프라인에서 생성된 경우) */
+  sourceChange?: {
+    lawId: string;
+    articleNo: string;
+    changeType: 'ADDED' | 'MODIFIED' | 'REMOVED';
+    hashBefore: string;
+    hashAfter: string;
+  };
+  /** true: 평가 조건을 자동으로 도출하지 못해 사람이 규칙을 편집한 뒤에만 승인 가능 */
+  needsManualEdit?: boolean;
+  validationErrors?: string[];
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;

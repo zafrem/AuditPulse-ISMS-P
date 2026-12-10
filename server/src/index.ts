@@ -6,6 +6,7 @@ import { AuditPulseStore } from './db.js';
 import { ContinuousMonitor } from './scheduler.js';
 import { AgentManagerCore } from './agentManager.js';
 import { createApiRouter } from './routes.js';
+import { startLawSyncSchedule } from './engine/lawPipeline.js';
 import { assertAuthConfigured, authenticate, parseApiTokens } from './auth.js';
 import { CLIENT_DIST_DIR } from './paths.js';
 
@@ -59,11 +60,14 @@ export function createApp(dataDir?: string) {
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
-  const { app, agentManager } = createApp();
+  const { app, agentManager, store } = createApp();
   app.listen(PORT, () => {
     console.log(`[AuditPulse-ISMS-P] HTTP 대시보드/API 실행 중: http://localhost:${PORT}`);
     console.log(`[AuditPulse-ISMS-P] 상시 자동 분석 주기: ${INTERVAL_SECONDS}초`);
   });
+
+  // 법령 정기 자동 수집 (기본 24시간, LAW_SYNC_INTERVAL_HOURS=0 으로 비활성화)
+  startLawSyncSchedule(store);
 
   agentManager
     .startGrpcServer(GRPC_PORT)

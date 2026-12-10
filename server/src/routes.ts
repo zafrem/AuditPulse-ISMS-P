@@ -7,9 +7,12 @@ import { SAMPLES_DIR } from './paths.js';
 import { FACT_SCHEMA, FACT_SCHEMA_VERSION, validatePosturePatch } from './engine/schema.js';
 import { parseStructuredConfig, runCloudConnectorMock } from './engine/configParser.js';
 import { runDeterministicEvaluation } from './engine/evaluator.js';
-import { readLawMarkdownContent, syncLawsAndProposeDraft } from './engine/lawSync.js';
+import { readLawMarkdownContent } from './engine/lawSync.js';
+import { runLawSync } from './engine/lawPipeline.js';
+import { validateRule } from './engine/ruleValidation.js';
+import { computeCoverage, loadControlMaster } from './engine/controls.js';
 import { OVERRIDE_REASON_CODES, mergeFacts } from './engine/merge.js';
-import type { OverrideReasonCode } from './types.js';
+import type { EvaluationRule, OverrideReasonCode } from './types.js';
 import { generatePdfReport } from './reports/pdf.js';
 import { generateCsvReport, generateExcelReport } from './reports/excel.js';
 import { generateJsonReport, generateMarkdownReport } from './reports/text.js';
@@ -355,6 +358,11 @@ export function createApiRouter(
     }
   });
 
+  // 9-1. 통제항목 커버리지: docs/ismsp-controls.csv(공식 목록)가 있을 때 마스터 대비 규칙·자동수집 현황 계산
+  router.get('/coverage', authorize(...ALL_ROLES), (req, res) => {
+    res.json(computeCoverage(store.getAllRules(), loadControlMaster()));
+  });
+
   // 10. 법령 기준, 활성 규칙, HITL 승인 대기 초안 조회
   router.get('/laws', authorize(...ALL_ROLES), (req, res) => {
     res.json({
@@ -379,28 +387,43 @@ export function createApiRouter(
   // 11. 법령 동기화 및 개정 감지(Diff) → 규칙 초안 생성
   router.post('/laws/sync', authorize(...COMPLIANCE_ROLES), async (req, res) => {
     const simulate = req.query.simulate === 'true' || req.body?.simulate === true;
-    const result = await syncLawsAndProposeDraft({
-      existingBaselines: store.getLawBaselines(),
-      activeRules: store.getAllRules(),
-      simulateAmendment: simulate,
-    });
-
-    for (const law of result.updatedBaselines) {
-      store.upsertLawBaseline(law);
+    try {
+      res.json(await runLawSync(store, { simulate, actor: actorName(req) }));
+    } catch (err) {
+      store.addAuditLog(actorName(req), 'LAW_SYNC_FAILED', 'law-sync', String(err));
+      res.status(502).json({ message: `법령 동기화 실패: ${(err as Error).message}` });
     }
+  });
 
-    if (result.generatedProposal) {
-      store.saveProposal(result.generatedProposal);
+  // 11-1. 감지된 법령 조문 변경 이력과 영향받는 규칙(영향도 리포트)
+  router.get('/laws/changes', authorize(...ALL_ROLES), (req, res) => {
+    res.json({ changeSets: store.listLawChangeSets(30) });
+  });
+
+  // 11-2. 규칙 초안 수동 편집 + 스키마 검증 (FR-LAW-007). 편집 후에야 needsManualEdit 초안을 승인할 수 있다.
+  router.patch('/laws/proposals/:id', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const proposal = store.getProposalById(String(req.params.id));
+    if (!proposal || proposal.status !== 'PENDING') {
+      res.status(404).json({ message: '편집 가능한 (승인 대기) 규칙 초안을 찾을 수 없습니다.' });
+      return;
     }
-
-    store.addAuditLog(
-      'LAW_SYNC',
-      simulate ? 'LAW_AMENDMENT_SIMULATED' : 'LAW_SYNCED',
-      result.mode,
-      result.message,
-    );
-
-    res.json(result);
+    const patch = (req.body ?? {}) as Partial<EvaluationRule>;
+    const allowed: Array<keyof EvaluationRule> = [
+      'title', 'severity', 'evaluation', 'applicability', 'evidenceRequirement', 'remediation', 'lawReferences',
+    ];
+    const edited: EvaluationRule = { ...proposal.proposedRule, status: 'DRAFT' };
+    for (const key of allowed) {
+      if (key in patch) (edited as unknown as Record<string, unknown>)[key] = patch[key];
+    }
+    const errors = validateRule(edited);
+    if (errors.length > 0) {
+      res.status(400).json({ message: '규칙 스키마 검증 실패', errors });
+      return;
+    }
+    const updated = { ...proposal, proposedRule: edited, needsManualEdit: false, validationErrors: undefined };
+    store.saveProposal(updated);
+    store.addAuditLog(actorName(req), 'RULE_DRAFT_EDITED', edited.ruleId, `초안 ${proposal.id} 수동 편집(${Object.keys(patch).join(', ')})`);
+    res.json({ proposal: updated });
   });
 
   // 12. HITL 승인 전 영향도 시뮬레이션 (Dry-Run)
@@ -445,6 +468,18 @@ export function createApiRouter(
     const proposal = store.getProposalById(String(req.params.id));
     if (!proposal || proposal.status !== 'PENDING') {
       res.status(404).json({ message: '승인 대기 중인 규칙 초안을 찾을 수 없습니다.' });
+      return;
+    }
+
+    if (proposal.needsManualEdit) {
+      res.status(409).json({
+        message: '평가 조건을 자동으로 도출하지 못한 초안입니다. 규칙을 편집·검토(PATCH)한 뒤 승인하십시오.',
+      });
+      return;
+    }
+    const draftErrors = validateRule({ ...proposal.proposedRule, status: 'DRAFT' });
+    if (draftErrors.length > 0) {
+      res.status(400).json({ message: '규칙 스키마 검증 실패로 승인할 수 없습니다.', errors: draftErrors });
       return;
     }
 

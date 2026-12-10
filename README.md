@@ -46,6 +46,7 @@ npm test
 | Host (Linux) | pwquality 비밀번호 정책, nginx/Apache TLS 프로토콜, ClamAV 시그니처 최신성 | 백신이 ClamAV가 아니면 `AGENT_ANTIMALWARE_CHECK_CMD`(종료코드 0=정상) 지정 |
 | Cloud (AWS) 확장 | 보안그룹 관리·DB 포트 인터넷 개방, EBS·RDS 저장 암호화, KMS 키 자동 교체, 미사용 자격증명·액세스 키 사용 기간, GuardDuty 활성화 | 단일 리전 기준. 여러 리전은 `AWS_REGION`별로 에이전트를 실행(서버가 최악값 집계) |
 | Host 확장 | SSH root 직접 로그인(`PermitRootLogin`), NTP 시각 동기화(`timedatectl`), 방화벽(firewalld/ufw) | 지시어·도구가 없으면 판단 불가로 보고하지 않음 |
+| DB·IdP (팩트 파일) | 접속기록 보관·점검, 암호화 필드, 파기 배치, 접근권한 검토·퇴사자 회수 | 운영자 점검 도구가 만든 JSON을 읽음: `AGENT_DB_AUDIT_FACTS_PATH`, `AGENT_DB_ENCRYPTION_FACTS_PATH`, `AGENT_DB_RETENTION_FACTS_PATH`, `AGENT_IDP_REVIEW_FACTS_PATH` (`{observedAt, target, facts:{키:값}}`, 허용 키만 통과, `AGENT_FACTS_MAX_AGE_HOURS` 기본 48h 초과 시 미보고 → UNKNOWN) |
 | Host (점검 결과) | 취약점 점검·백업 복구 테스트 경과일 | `AGENT_VULN_SCAN_REPORT_PATH`(JSON `scannedAt` 또는 파일 mtime), `AGENT_BACKUP_RESTORE_REPORT_PATH`(JSON `restoredAt`) |
 | DB·IdP | (미구현) | 시연 데이터는 `--demo`로만 실행 |
 
@@ -60,5 +61,13 @@ npm test
 - `AGENT_ENROLLMENT_TOKEN`: 에이전트 등록 토큰 (운영에서 기본값 금지)
 - `GRPC_TLS_CERT` / `GRPC_TLS_KEY` / `GRPC_TLS_CA`: gRPC TLS·mTLS (운영 필수), 에이전트는 `AGENT_TLS_*`
 - `CONTINUOUS_INTERVAL_SECONDS`: 상시 자동 분석 주기(초, 기본 `300`)
-- `LAW_API_OC`: 국가법령정보센터 Open API 인증키 (미설정 시 내장 기준 + 개정 시뮬레이션 모드)
+- `LAW_API_OC`: 국가법령정보센터 Open API 인증키 (PIPA·ICNA 조문을 API로 수집, 실패 시 지수 백오프 후 로컬 Markdown 폴백. 미설정 시 로컬 Markdown만 사용)
+- `LAW_SYNC_INTERVAL_HOURS`: 법령 자동 수집 주기(기본 24, 0이면 비활성)
+- `OPENAI_API_KEY`: 설정 시 조문 변경 요약·규칙 조건 제안에 사용. 공개 법령 조문과 규칙 정의만 전송하며 회사 현황은 보내지 않음. 제안은 스키마 검증을 통과해야 반영되고 승인은 항상 사람이 함
+
+### 법령 파이프라인
+`laws/*.md`(또는 Open API) → 조문 파싱 → 조문 스냅샷 버전 저장 → 조문 단위 Diff(신설·개정·삭제) → 영향 규칙 식별(규칙 `lawReferences` + 문서의 연계 주석) → 규칙 초안(PENDING). 평가 조건을 자동 도출하지 못한 초안은 `PATCH /laws/proposals/:id`로 편집·검증한 뒤에만 승인할 수 있다. 변경 이력은 `GET /laws/changes`.
+
+### 통제항목 커버리지
+공식 통제항목 목록을 `docs/ismsp-controls.csv`(`code,name,domain`)로 두면 `GET /coverage`가 규칙 연결률·자동수집 분류·마스터에 없는 코드(`TBD` 포함)를 보고한다. 목록이 없으면 코드 검증은 수행하지 않는다.
 - `OPENAI_API_KEY`: 법령 Diff 요약 보조용 LLM 키 (공개 법령 텍스트만 전송, 사내 현황·증적 미전송)

@@ -7,6 +7,7 @@ import type {
   FactConflict,
   FactFieldDefinition,
   LawBaseline,
+  LawChangeSet,
   OverrideReasonCode,
   PostureSnapshot,
   RuleDraftProposal,
@@ -152,6 +153,24 @@ export const api = {
       rules: EvaluationRule[];
       proposals: RuleDraftProposal[];
     }>('/api/v1/laws'),
+  getCoverage: () =>
+    request<{
+      masterLoaded: boolean;
+      masterCount: number;
+      totalRules: number;
+      covered: number;
+      coveragePercent: number | null;
+      unverifiedRules: Array<{ ruleId: string; code: string }>;
+      ruleAutomation: { auto: number; partial: number; manual: number };
+      invalidRules: Array<{ ruleId: string; errors: string[] }>;
+    }>('/api/v1/coverage'),
+  getLawChanges: () => request<{ changeSets: LawChangeSet[] }>('/api/v1/laws/changes'),
+  editProposal: (id: string, patch: Partial<EvaluationRule>) =>
+    request<{ proposal: RuleDraftProposal }>(`/api/v1/laws/proposals/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
   getLawMarkdown: (lawId: string) => request<{ fileName: string; content: string }>(`/api/v1/laws/${lawId}/markdown`),
   syncLaws: (simulate: boolean) =>
     request<{ message: string; detectedChanges: number }>(`/api/v1/laws/sync?simulate=${simulate}`, {

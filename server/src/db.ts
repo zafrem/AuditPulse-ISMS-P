@@ -17,6 +17,8 @@ import type {
   QueuedAgentCommand,
   RuleDraftProposal,
 } from './types.js';
+import type { LawSnapshot } from './engine/lawParser.js';
+import type { LawChangeSet } from './engine/lawDiff.js';
 
 export class AuditPulseStore {
   private db: DatabaseSync;
@@ -106,6 +108,22 @@ export class AuditPulseStore {
         collected_at TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         PRIMARY KEY (agent_id, fact_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS law_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        law_id TEXT NOT NULL,
+        source_mode TEXT NOT NULL,
+        version_key TEXT NOT NULL,
+        captured_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS law_change_sets (
+        id TEXT PRIMARY KEY,
+        law_id TEXT NOT NULL,
+        detected_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS agent_commands (
@@ -221,6 +239,49 @@ export class AuditPulseStore {
          ON CONFLICT(law_id) DO UPDATE SET payload_json = excluded.payload_json`,
       )
       .run(law.lawId, JSON.stringify(law));
+  }
+
+  /** 같은 법령·같은 출처(sourceMode)의 가장 최근 조문 스냅샷 */
+  getLatestLawSnapshot(lawId: string, sourceMode?: LawSnapshot['sourceMode']): LawSnapshot | null {
+    const row = (
+      sourceMode
+        ? this.db
+            .prepare('SELECT payload_json FROM law_snapshots WHERE law_id = ? AND source_mode = ? ORDER BY id DESC LIMIT 1')
+            .get(lawId, sourceMode)
+        : this.db.prepare('SELECT payload_json FROM law_snapshots WHERE law_id = ? ORDER BY id DESC LIMIT 1').get(lawId)
+    ) as { payload_json: string } | undefined;
+    return row ? (JSON.parse(row.payload_json) as LawSnapshot) : null;
+  }
+
+  saveLawSnapshot(snapshot: LawSnapshot): void {
+    this.db
+      .prepare(
+        'INSERT INTO law_snapshots (law_id, source_mode, version_key, captured_at, payload_json) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(snapshot.lawId, snapshot.sourceMode, snapshot.versionKey, snapshot.capturedAt, JSON.stringify(snapshot));
+  }
+
+  listLawSnapshotMeta(lawId: string): Array<{ versionKey: string; capturedAt: string; sourceMode: string; docHash: string }> {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM law_snapshots WHERE law_id = ? ORDER BY id DESC')
+      .all(lawId) as Array<{ payload_json: string }>;
+    return rows.map((r) => {
+      const s = JSON.parse(r.payload_json) as LawSnapshot;
+      return { versionKey: s.versionKey, capturedAt: s.capturedAt, sourceMode: s.sourceMode, docHash: s.docHash };
+    });
+  }
+
+  saveLawChangeSet(set: LawChangeSet): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO law_change_sets (id, law_id, detected_at, payload_json) VALUES (?, ?, ?, ?)')
+      .run(set.id, set.lawId, set.detectedAt, JSON.stringify(set));
+  }
+
+  listLawChangeSets(limit = 30): LawChangeSet[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM law_change_sets ORDER BY detected_at DESC LIMIT ?')
+      .all(limit) as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as LawChangeSet);
   }
 
   getProposals(): RuleDraftProposal[] {
