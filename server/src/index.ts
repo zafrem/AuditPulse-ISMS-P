@@ -1,0 +1,68 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cors from 'cors';
+import express from 'express';
+import { AuditPulseStore } from './db.js';
+import { ContinuousMonitor } from './scheduler.js';
+import { AgentManagerCore } from './agentManager.js';
+import { createApiRouter } from './routes.js';
+import { CLIENT_DIST_DIR } from './paths.js';
+
+const PORT = Number(process.env.PORT ?? 4000);
+const GRPC_PORT = Number(process.env.GRPC_PORT ?? 50051);
+const INTERVAL_SECONDS = Number(process.env.CONTINUOUS_INTERVAL_SECONDS ?? 300);
+
+export function createApp(dataDir?: string) {
+  const store = new AuditPulseStore(dataDir);
+  const monitor = new ContinuousMonitor(store, INTERVAL_SECONDS);
+  const agentManager = new AgentManagerCore(store, monitor);
+  monitor.start();
+
+  // 30초마다 에이전트 Heartbeat 미응답(OFFLINE) 상태 점검
+  const offlineChecker = setInterval(() => {
+    agentManager.markStaleAgentsOffline();
+  }, 30_000);
+  offlineChecker.unref?.();
+
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '5mb' }));
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'AuditPulse-ISMS-P',
+      scheduler: { ...monitor.getStatus(), grpcPort: agentManager.boundPort ?? GRPC_PORT },
+    });
+  });
+
+  app.use('/api/v1', createApiRouter(store, monitor, agentManager));
+
+  // 빌드된 React 대시보드 정적 서빙 (프로덕션/단독 실행 지원)
+  if (fs.existsSync(CLIENT_DIST_DIR)) {
+    app.use(express.static(CLIENT_DIST_DIR));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(CLIENT_DIST_DIR, 'index.html'));
+    });
+  }
+
+  return { app, store, monitor, agentManager };
+}
+
+const isMain = import.meta.url === `file://${process.argv[1]}`;
+if (isMain) {
+  const { app, agentManager } = createApp();
+  app.listen(PORT, () => {
+    console.log(`[AuditPulse-ISMS-P] HTTP 대시보드/API 실행 중: http://localhost:${PORT}`);
+    console.log(`[AuditPulse-ISMS-P] 상시 자동 분석 주기: ${INTERVAL_SECONDS}초`);
+  });
+
+  agentManager
+    .startGrpcServer(GRPC_PORT)
+    .then((boundPort) => {
+      console.log(`[AuditPulse-ISMS-P] gRPC Agent Manager 실행 중: 0.0.0.0:${boundPort} (auditpulse.agent.v1)`);
+    })
+    .catch((err) => {
+      console.error('[AuditPulse-ISMS-P] gRPC Agent Manager 시작 실패:', err);
+    });
+}

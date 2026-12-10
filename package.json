@@ -1,0 +1,22 @@
+{
+  "name": "auditpulse-isms-p",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ISMS-P 법령 수집 및 정형 현황 기반 자동 진단·리포팅 시스템",
+  "workspaces": [
+    "server",
+    "client",
+    "agents"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c blue,green \"npm --workspace=server run dev\" \"npm --workspace=client run dev\"",
+    "agents": "npm --workspace=agents run start:all",
+    "agents:once": "npm --workspace=agents run once:all",
+    "build": "npm --workspace=client run build && npm --workspace=server run build && npm --workspace=agents run build",
+    "start": "npm --workspace=server run start",
+    "test": "npm --workspace=server run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

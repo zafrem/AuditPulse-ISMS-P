@@ -1,0 +1,401 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { DEFAULT_DATA_DIR } from './paths.js';
+import { createInitialPostureSnapshot } from './engine/schema.js';
+import { INITIAL_RULES, INITIAL_RULESET_VERSION } from './engine/rules.js';
+import { INITIAL_LAW_BASELINES } from './engine/lawSync.js';
+import type {
+  AgentFactObservationRecord,
+  AgentNodeRecord,
+  AgentReportSummary,
+  AuditLogEntry,
+  EvaluationRule,
+  EvaluationRun,
+  LawBaseline,
+  PostureSnapshot,
+  QueuedAgentCommand,
+  RuleDraftProposal,
+} from './types.js';
+
+export class AuditPulseStore {
+  private db: DatabaseSync;
+  public readonly dataDir: string;
+  public readonly evidenceDir: string;
+
+  constructor(dataDir?: string) {
+    this.dataDir = dataDir ?? DEFAULT_DATA_DIR;
+    this.evidenceDir = path.join(this.dataDir, 'evidences');
+    fs.mkdirSync(this.evidenceDir, { recursive: true });
+
+    const dbPath = path.join(this.dataDir, 'auditpulse.db');
+    this.db = new DatabaseSync(dbPath);
+    this.initSchema();
+    this.seedDefaultsIfEmpty();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS posture_snapshots (
+        id TEXT PRIMARY KEY,
+        company_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS rules (
+        rule_id TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS law_baselines (
+        law_id TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS rule_proposals (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS evaluation_runs (
+        id TEXT PRIMARY KEY,
+        executed_at TEXT NOT NULL,
+        trigger_type TEXT NOT NULL,
+        compliance_rate REAL NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        detail TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS meta_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agents (
+        agent_id TEXT PRIMARY KEY,
+        host_identifier TEXT UNIQUE NOT NULL,
+        last_heartbeat_at TEXT NOT NULL,
+        health_state TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_reports (
+        report_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        reported_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_latest_facts (
+        agent_id TEXT NOT NULL,
+        fact_key TEXT NOT NULL,
+        collected_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        PRIMARY KEY (agent_id, fact_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS agent_commands (
+        command_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        issued_at TEXT NOT NULL,
+        delivered INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL
+      );
+    `);
+  }
+
+  private seedDefaultsIfEmpty(): void {
+    const postureCount = this.db.prepare('SELECT COUNT(*) as cnt FROM posture_snapshots').get() as { cnt: number };
+    if (postureCount.cnt === 0) {
+      const initial = createInitialPostureSnapshot();
+      this.savePostureSnapshot(initial);
+    }
+
+    const rulesCount = this.db.prepare('SELECT COUNT(*) as cnt FROM rules').get() as { cnt: number };
+    if (rulesCount.cnt === 0) {
+      for (const rule of INITIAL_RULES) {
+        this.upsertRule(rule);
+      }
+      this.setMeta('ruleset_version', INITIAL_RULESET_VERSION);
+    }
+
+    const lawCount = this.db.prepare('SELECT COUNT(*) as cnt FROM law_baselines').get() as { cnt: number };
+    if (lawCount.cnt === 0) {
+      for (const law of INITIAL_LAW_BASELINES) {
+        this.upsertLawBaseline(law);
+      }
+      this.setMeta('law_baseline_version', '2026-Q4-BASELINE');
+    }
+  }
+
+  getMeta(key: string, fallback = ''): string {
+    const row = this.db.prepare('SELECT value FROM meta_state WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row?.value ?? fallback;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare('INSERT INTO meta_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, value);
+  }
+
+  getCurrentPosture(): PostureSnapshot {
+    const row = this.db
+      .prepare('SELECT payload_json FROM posture_snapshots ORDER BY updated_at DESC LIMIT 1')
+      .get() as { payload_json: string };
+    return JSON.parse(row.payload_json) as PostureSnapshot;
+  }
+
+  savePostureSnapshot(snapshot: PostureSnapshot): void {
+    this.db
+      .prepare(
+        `INSERT INTO posture_snapshots (id, company_name, created_at, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           company_name = excluded.company_name,
+           updated_at = excluded.updated_at,
+           payload_json = excluded.payload_json`,
+      )
+      .run(snapshot.id, snapshot.companyName, snapshot.createdAt, snapshot.updatedAt, JSON.stringify(snapshot));
+  }
+
+  getAllRules(): EvaluationRule[] {
+    const rows = this.db.prepare('SELECT payload_json FROM rules ORDER BY rule_id ASC').all() as Array<{
+      payload_json: string;
+    }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as EvaluationRule);
+  }
+
+  upsertRule(rule: EvaluationRule): void {
+    this.db
+      .prepare(
+        `INSERT INTO rules (rule_id, version, status, payload_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(rule_id) DO UPDATE SET
+           version = excluded.version,
+           status = excluded.status,
+           payload_json = excluded.payload_json`,
+      )
+      .run(rule.ruleId, rule.version, rule.status, JSON.stringify(rule));
+  }
+
+  getLawBaselines(): LawBaseline[] {
+    const rows = this.db.prepare('SELECT payload_json FROM law_baselines ORDER BY law_id ASC').all() as Array<{
+      payload_json: string;
+    }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as LawBaseline);
+  }
+
+  upsertLawBaseline(law: LawBaseline): void {
+    this.db
+      .prepare(
+        `INSERT INTO law_baselines (law_id, payload_json)
+         VALUES (?, ?)
+         ON CONFLICT(law_id) DO UPDATE SET payload_json = excluded.payload_json`,
+      )
+      .run(law.lawId, JSON.stringify(law));
+  }
+
+  getProposals(): RuleDraftProposal[] {
+    const rows = this.db.prepare('SELECT payload_json FROM rule_proposals ORDER BY created_at DESC').all() as Array<{
+      payload_json: string;
+    }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as RuleDraftProposal);
+  }
+
+  getProposalById(id: string): RuleDraftProposal | null {
+    const row = this.db.prepare('SELECT payload_json FROM rule_proposals WHERE id = ?').get(id) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as RuleDraftProposal) : null;
+  }
+
+  saveProposal(proposal: RuleDraftProposal): void {
+    this.db
+      .prepare(
+        `INSERT INTO rule_proposals (id, created_at, status, payload_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, payload_json = excluded.payload_json`,
+      )
+      .run(proposal.id, proposal.createdAt, proposal.status, JSON.stringify(proposal));
+  }
+
+  saveEvaluationRun(run: EvaluationRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO evaluation_runs (id, executed_at, trigger_type, compliance_rate, payload_json)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(run.id, run.executedAt, run.trigger, run.summary.complianceRate, JSON.stringify(run));
+  }
+
+  getLatestEvaluationRun(): EvaluationRun | null {
+    const row = this.db
+      .prepare('SELECT payload_json FROM evaluation_runs ORDER BY executed_at DESC LIMIT 1')
+      .get() as { payload_json: string } | undefined;
+    return row ? (JSON.parse(row.payload_json) as EvaluationRun) : null;
+  }
+
+  getEvaluationRunById(id: string): EvaluationRun | null {
+    const row = this.db.prepare('SELECT payload_json FROM evaluation_runs WHERE id = ?').get(id) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as EvaluationRun) : null;
+  }
+
+  listEvaluationRuns(limit = 20): Array<{
+    id: string;
+    executedAt: string;
+    trigger: string;
+    companyName: string;
+    complianceRate: number;
+    failCount: number;
+    warnCount: number;
+    passCount: number;
+    naCount: number;
+  }> {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM evaluation_runs ORDER BY executed_at DESC LIMIT ?')
+      .all(limit) as Array<{ payload_json: string }>;
+    return rows.map((r) => {
+      const run = JSON.parse(r.payload_json) as EvaluationRun;
+      return {
+        id: run.id,
+        executedAt: run.executedAt,
+        trigger: run.trigger,
+        companyName: run.companyName,
+        complianceRate: run.summary.complianceRate,
+        failCount: run.summary.failCount + run.summary.partialCount,
+        warnCount: run.summary.warnCount,
+        passCount: run.summary.passCount,
+        naCount: run.summary.naCount,
+      };
+    });
+  }
+
+  addAuditLog(actor: string, action: string, target: string, detail: string): void {
+    this.db
+      .prepare('INSERT INTO audit_logs (timestamp, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
+      .run(new Date().toISOString(), actor, action, target, detail);
+  }
+
+  getAuditLogs(limit = 100): AuditLogEntry[] {
+    const rows = this.db
+      .prepare('SELECT id, timestamp, actor, action, target, detail FROM audit_logs ORDER BY id DESC LIMIT ?')
+      .all(limit) as unknown as AuditLogEntry[];
+    return rows;
+  }
+
+  // === Agent Manager 영속화 메서드 ===
+
+  upsertAgent(agent: AgentNodeRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO agents (agent_id, host_identifier, last_heartbeat_at, health_state, payload_json)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           host_identifier = excluded.host_identifier,
+           last_heartbeat_at = excluded.last_heartbeat_at,
+           health_state = excluded.health_state,
+           payload_json = excluded.payload_json`,
+      )
+      .run(agent.agentId, agent.hostIdentifier, agent.lastHeartbeatAt, agent.healthState, JSON.stringify(agent));
+  }
+
+  getAgentById(agentId: string): AgentNodeRecord | null {
+    const row = this.db.prepare('SELECT payload_json FROM agents WHERE agent_id = ?').get(agentId) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as AgentNodeRecord) : null;
+  }
+
+  getAgentByHost(hostIdentifier: string): AgentNodeRecord | null {
+    const row = this.db.prepare('SELECT payload_json FROM agents WHERE host_identifier = ?').get(hostIdentifier) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as AgentNodeRecord) : null;
+  }
+
+  listAgents(): AgentNodeRecord[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM agents ORDER BY last_heartbeat_at DESC')
+      .all() as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as AgentNodeRecord);
+  }
+
+  hasAgentReport(reportId: string): boolean {
+    const row = this.db.prepare('SELECT report_id FROM agent_reports WHERE report_id = ?').get(reportId);
+    return Boolean(row);
+  }
+
+  saveAgentReport(report: AgentReportSummary): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_reports (report_id, agent_id, reported_at, payload_json)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(report.reportId, report.agentId, report.reportedAt, JSON.stringify(report));
+  }
+
+  listAgentReports(limit = 30): AgentReportSummary[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM agent_reports ORDER BY reported_at DESC LIMIT ?')
+      .all(limit) as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as AgentReportSummary);
+  }
+
+  upsertAgentFactObservation(obs: AgentFactObservationRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_latest_facts (agent_id, fact_key, collected_at, payload_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(agent_id, fact_key) DO UPDATE SET
+           collected_at = excluded.collected_at,
+           payload_json = excluded.payload_json`,
+      )
+      .run(obs.agentId, obs.factKey, obs.collectedAt, JSON.stringify(obs));
+  }
+
+  listAllAgentFactObservations(): AgentFactObservationRecord[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM agent_latest_facts ORDER BY fact_key ASC, agent_id ASC')
+      .all() as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as AgentFactObservationRecord);
+  }
+
+  queueAgentCommand(cmd: QueuedAgentCommand): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_commands (command_id, agent_id, issued_at, delivered, payload_json)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(cmd.commandId, cmd.agentId, cmd.issuedAt, cmd.delivered ? 1 : 0, JSON.stringify(cmd));
+  }
+
+  popPendingCommands(agentId: string): QueuedAgentCommand[] {
+    const rows = this.db
+      .prepare('SELECT command_id, payload_json FROM agent_commands WHERE agent_id = ? AND delivered = 0 ORDER BY issued_at ASC')
+      .all(agentId) as Array<{ command_id: string; payload_json: string }>;
+    const cmds = rows.map((r) => JSON.parse(r.payload_json) as QueuedAgentCommand);
+    for (const r of rows) {
+      this.db.prepare('UPDATE agent_commands SET delivered = 1 WHERE command_id = ?').run(r.command_id);
+    }
+    return cmds;
+  }
+}

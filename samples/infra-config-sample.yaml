@@ -1,0 +1,17 @@
+companyName: "(주)샘플테크 (YAML 정형 입력)"
+facts:
+  company.personal_info_records_count: 150000
+  company.processes_unique_id: true
+  company.uses_cloud: true
+  tech.admin_mfa_enabled: true
+  tech.password_min_length: 10
+  tech.password_complexity_types: 3
+  tech.access_log_retention_days: 730
+  tech.access_log_monthly_audit_enabled: true
+  tech.encrypted_fields:
+    - PASSWORD_HASH
+    - UNIQUE_ID
+    - BANK_ACCOUNT
+  tech.tls_min_version: TLS_1_3
+  tech.cloud_public_storage_blocked: true
+  admin.internal_audit_completed: true

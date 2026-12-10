@@ -1,0 +1,260 @@
+export type FactValueType = 'boolean' | 'enum' | 'integer' | 'number' | 'date' | 'multi_select';
+export type FactCategory = 'company_profile' | 'technical' | 'administrative';
+export type InputSource =
+  | 'WEB_FORM'
+  | 'CONFIG_FILE_UPLOAD'
+  | 'CONNECTOR_AWS'
+  | 'CONNECTOR_CLOUD_MOCK'
+  | 'AGENT_GRPC'
+  | 'DEFAULT';
+
+export interface FactFieldDefinition {
+  key: string;
+  category: FactCategory;
+  section: string;
+  label: string;
+  description: string;
+  type: FactValueType;
+  required: boolean;
+  unit?: string;
+  min?: number;
+  max?: number;
+  options?: Array<{ value: string; label: string }>;
+  defaultValue: boolean | string | number | string[] | null;
+  requiresEvidence?: boolean;
+  defaultRenewalDays?: number;
+  visibleWhen?: Array<{ fact: string; op: string; value: unknown }>;
+}
+
+export interface FactEntry {
+  value: boolean | string | number | string[] | null;
+  source: InputSource;
+  collectedAt: string;
+}
+
+export interface EvidenceRecord {
+  id: string;
+  factKey: string;
+  fileName: string;
+  documentType: string;
+  approvedDate: string;
+  renewalCycleDays: number;
+  owner: string;
+  sha256: string;
+  uploadedAt: string;
+}
+
+export interface PostureSnapshot {
+  id: string;
+  companyName: string;
+  createdAt: string;
+  updatedAt: string;
+  facts: Record<string, FactEntry>;
+  evidences: Record<string, EvidenceRecord>;
+}
+
+export type EvaluationStatus = 'PASS' | 'WARN' | 'PARTIAL' | 'FAIL' | 'N/A';
+
+export interface LawReference {
+  lawId: string;
+  lawName: string;
+  article: string;
+  effectiveDate: string;
+  summary: string;
+}
+
+export interface RuleEvaluationItem {
+  ruleId: string;
+  ruleVersion: string;
+  domain: string;
+  ismspControlCode: string;
+  ismspControlName: string;
+  title: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  status: EvaluationStatus;
+  reason: string;
+  observedFacts: Record<string, { value: unknown; source: InputSource }>;
+  evidenceStatus?: {
+    attached: boolean;
+    fileName?: string;
+    approvedDate?: string;
+    expiresDate?: string;
+    daysRemaining?: number;
+    sha256?: string;
+  };
+  lawReferences: LawReference[];
+  remediation: { title: string; action: string };
+}
+
+export interface EvaluationRun {
+  id: string;
+  trigger: string;
+  executedAt: string;
+  companyName: string;
+  postureSnapshotId: string;
+  rulesetVersion: string;
+  lawBaselineVersion: string;
+  summary: {
+    totalRules: number;
+    applicableRules: number;
+    passCount: number;
+    warnCount: number;
+    partialCount: number;
+    failCount: number;
+    naCount: number;
+    complianceRate: number;
+    previousComplianceRate: number | null;
+    deltaRate: number | null;
+    criticalFailCount: number;
+    highFailCount: number;
+    domainSummaries: Array<{
+      domain: string;
+      total: number;
+      applicable: number;
+      pass: number;
+      warn: number;
+      partial: number;
+      fail: number;
+      na: number;
+      complianceRate: number;
+    }>;
+  };
+  results: RuleEvaluationItem[];
+}
+
+export interface EvaluationHistoryItem {
+  id: string;
+  executedAt: string;
+  trigger: string;
+  companyName: string;
+  complianceRate: number;
+  failCount: number;
+  warnCount: number;
+  passCount: number;
+  naCount: number;
+}
+
+export interface LawBaseline {
+  lawId: string;
+  lawName: string;
+  mstCode: string;
+  currentVersion: string;
+  effectiveDate: string;
+  lastSyncedAt: string;
+  sourceMode: string;
+  keyArticlesCount: number;
+}
+
+export interface EvaluationRule {
+  ruleId: string;
+  version: string;
+  status: string;
+  domain: string;
+  ismspControlCode: string;
+  ismspControlName: string;
+  title: string;
+  severity: string;
+  lawReferences: LawReference[];
+  evaluation: unknown;
+}
+
+export interface RuleDraftProposal {
+  id: string;
+  createdAt: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  lawName: string;
+  changedArticle: string;
+  changeSummary: string;
+  diffBefore: string;
+  diffAfter: string;
+  generatedBy: string;
+  proposedRule: EvaluationRule;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface SchedulerStatus {
+  enabled: boolean;
+  intervalSeconds: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  totalRuns: number;
+  lawApiConfigured: boolean;
+  llmConfigured: boolean;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp: string;
+  actor: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+export interface AgentNodeView {
+  agentId: string;
+  hostIdentifier: string;
+  displayName: string;
+  agentType: string;
+  networkZone: string;
+  agentVersion: string;
+  osName: string;
+  osVersion: string;
+  capabilities: string[];
+  labels: Record<string, string>;
+  healthState: string;
+  registeredAt: string;
+  lastHeartbeatAt: string;
+  lastReportAt: string | null;
+  uptimeSeconds: number;
+  collectors: Array<{
+    collectorName: string;
+    state: string;
+    lastCollectedAt: string;
+    errorCode: string;
+  }>;
+}
+
+export interface AggregatedFactSummary {
+  factKey: string;
+  aggregationMode: string;
+  aggregatedValue: boolean | string | number | string[];
+  contributingCount: number;
+  weakestAgents: Array<{
+    agentId: string;
+    displayName: string;
+    hostIdentifier: string;
+    networkZone: string;
+    targetResource: string;
+    value: boolean | string | number | string[];
+    collectedAt: string;
+    evidenceSha256: string;
+  }>;
+  allAgents: Array<{
+    agentId: string;
+    displayName: string;
+    hostIdentifier: string;
+    value: boolean | string | number | string[];
+    collectedAt: string;
+  }>;
+}
+
+export interface AgentReportSummary {
+  reportId: string;
+  agentId: string;
+  displayName: string;
+  reportedAt: string;
+  acceptedCount: number;
+  rejectedCount: number;
+  evaluationRunId: string | null;
+}
+
+export interface AgentsOverviewResponse {
+  grpcPort: number;
+  protoPackage: string;
+  agents: AgentNodeView[];
+  aggregatedFacts: AggregatedFactSummary[];
+  recentReports: AgentReportSummary[];
+}

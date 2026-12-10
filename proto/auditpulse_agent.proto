@@ -1,0 +1,278 @@
+syntax = "proto3";
+
+package auditpulse.agent.v1;
+
+option go_package = "github.com/auditpulse/isms-p/gen/go/auditpulse/agent/v1;agentv1";
+
+// =============================================================================
+// AuditPulse-ISMS-P Agent Manager <-> Distributed Collector Agent Interface
+//
+// Security & Design Principles:
+// 1. Outbound-Only: All collector agents initiate outbound gRPC connections
+//    over TLS 1.3 / mTLS to the central Agent Manager (no inbound firewall
+//    ports required in DMZ / Internal / DB zones).
+// 2. Schema-Constrained (No Free Text): Every posture fact uses strict typed
+//    `oneof typed_value` matching the central Fact Schema.
+// 3. No PII Collection: Agents MUST transmit configuration states, metrics,
+//    and SHA-256 digests only — NEVER raw personal information or log payloads.
+// =============================================================================
+
+service AgentManager {
+  // 1. Initial enrollment and capability registration of a collector agent.
+  rpc RegisterAgent(RegisterAgentRequest) returns (RegisterAgentResponse);
+
+  // 2. Periodic liveness report; Manager may return pending commands
+  //    (e.g., COLLECT_NOW, UPDATE_POLICY) even without an open ControlStream.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  // 3. Pull the latest active collection policy assigned to this agent.
+  rpc GetCollectionPolicy(GetCollectionPolicyRequest) returns (CollectionPolicy);
+
+  // 4. Submit a batch of strictly typed FactObservations (idempotent by report_id).
+  rpc ReportFacts(ReportFactsRequest) returns (ReportFactsResponse);
+
+  // 5. Optional bidirectional stream for low-latency remote commands and
+  //    real-time agent lifecycle/collector events.
+  rpc ControlStream(stream AgentEvent) returns (stream ManagerCommand);
+}
+
+// -----------------------------------------------------------------------------
+// Enumerations
+// -----------------------------------------------------------------------------
+
+enum AgentType {
+  AGENT_TYPE_UNSPECIFIED = 0;
+  AGENT_TYPE_HOST_LINUX = 1;
+  AGENT_TYPE_HOST_WINDOWS = 2;
+  AGENT_TYPE_HOST_MACOS = 3;
+  AGENT_TYPE_CLOUD_AWS = 4;
+  AGENT_TYPE_CLOUD_GCP = 5;
+  AGENT_TYPE_CLOUD_AZURE = 6;
+  AGENT_TYPE_DB_INSPECTOR = 7;
+  AGENT_TYPE_IDP_CONNECTOR = 8;
+}
+
+enum NetworkZone {
+  NETWORK_ZONE_UNSPECIFIED = 0;
+  NETWORK_ZONE_DMZ = 1;
+  NETWORK_ZONE_INTERNAL_APP = 2;
+  NETWORK_ZONE_INTERNAL_DB = 3;
+  NETWORK_ZONE_CLOUD_VPC = 4;
+  NETWORK_ZONE_MANAGEMENT = 5;
+  NETWORK_ZONE_CORP_ENDPOINT = 6;
+}
+
+enum AgentHealthState {
+  AGENT_HEALTH_STATE_UNSPECIFIED = 0;
+  AGENT_HEALTH_STATE_ONLINE = 1;
+  AGENT_HEALTH_STATE_DEGRADED = 2;
+  AGENT_HEALTH_STATE_COLLECTING = 3;
+  AGENT_HEALTH_STATE_OFFLINE = 4;
+}
+
+enum CollectorState {
+  COLLECTOR_STATE_UNSPECIFIED = 0;
+  COLLECTOR_STATE_OK = 1;
+  COLLECTOR_STATE_WARNING = 2;
+  COLLECTOR_STATE_ERROR = 3;
+  COLLECTOR_STATE_DISABLED = 4;
+}
+
+enum CommandType {
+  COMMAND_TYPE_UNSPECIFIED = 0;
+  COMMAND_TYPE_COLLECT_NOW = 1;
+  COMMAND_TYPE_UPDATE_POLICY = 2;
+  COMMAND_TYPE_ROTATE_TOKEN = 3;
+  COMMAND_TYPE_PAUSE_COLLECTION = 4;
+  COMMAND_TYPE_RESUME_COLLECTION = 5;
+}
+
+enum FactRejectionCode {
+  FACT_REJECTION_CODE_UNSPECIFIED = 0;
+  FACT_REJECTION_CODE_UNKNOWN_KEY = 1;
+  FACT_REJECTION_CODE_TYPE_MISMATCH = 2;
+  FACT_REJECTION_CODE_OUT_OF_RANGE = 3;
+  FACT_REJECTION_CODE_INVALID_ENUM = 4;
+  FACT_REJECTION_CODE_UNAUTHORIZED_COLLECTOR = 5;
+}
+
+// -----------------------------------------------------------------------------
+// 1. Registration Messages
+// -----------------------------------------------------------------------------
+
+message RegisterAgentRequest {
+  // Pre-issued one-time or scoped enrollment token (verified over TLS/mTLS).
+  string enrollment_token = 1;
+
+  // Stable host/environment identifier (e.g., FQDN, instance-id, account-id).
+  string host_identifier = 2;
+  string display_name = 3;
+
+  AgentType agent_type = 4;
+  NetworkZone network_zone = 5;
+
+  string agent_version = 6;
+  string os_name = 7;
+  string os_version = 8;
+
+  // Collector plugins installed on this agent (e.g., "linux_pam", "aws_iam").
+  repeated string capabilities = 9;
+
+  // Structured non-PII labels (e.g., env=prod, service=billing, region=ap-northeast-2).
+  map<string, string> labels = 10;
+}
+
+message RegisterAgentResponse {
+  string agent_id = 1;
+  // Scoped agent bearer token (used alongside mTLS client certificate).
+  string agent_session_token = 2;
+  string token_expires_at = 3; // ISO-8601 UTC
+
+  CollectionPolicy initial_policy = 4;
+}
+
+// -----------------------------------------------------------------------------
+// 2. Heartbeat & Policy Messages
+// -----------------------------------------------------------------------------
+
+message CollectorHealth {
+  string collector_name = 1;
+  CollectorState state = 2;
+  string last_collected_at = 3; // ISO-8601 UTC
+  string error_code = 4;        // Short machine-readable code (no raw logs)
+}
+
+message HeartbeatRequest {
+  string agent_id = 1;
+  string agent_version = 2;
+  AgentHealthState health_state = 3;
+  string active_policy_version = 4;
+  string timestamp = 5; // ISO-8601 UTC
+
+  repeated CollectorHealth collectors = 6;
+  int64 uptime_seconds = 7;
+}
+
+message HeartbeatResponse {
+  string server_time = 1; // ISO-8601 UTC
+  int32 next_heartbeat_seconds = 2;
+  string latest_policy_version = 3;
+
+  // Manager commands queued for this agent.
+  repeated ManagerCommand commands = 4;
+}
+
+message GetCollectionPolicyRequest {
+  string agent_id = 1;
+  string current_policy_version = 2;
+}
+
+message CollectorConfig {
+  string collector_name = 1;
+  bool enabled = 2;
+  int32 interval_seconds = 3;
+  // Whitelist of central Fact Schema keys this collector is authorized to emit.
+  repeated string allowed_fact_keys = 4;
+}
+
+message CollectionPolicy {
+  string policy_version = 1;
+  int32 heartbeat_interval_seconds = 2;
+  int32 default_collect_interval_seconds = 3;
+  repeated CollectorConfig collectors = 4;
+}
+
+// -----------------------------------------------------------------------------
+// 3. Strictly Typed Fact Reporting Messages (No Free Text)
+// -----------------------------------------------------------------------------
+
+message StringList {
+  repeated string values = 1;
+}
+
+message FactObservation {
+  // Must match central AuditPulse Fact Schema key (e.g., "tech.tls_min_version").
+  string fact_key = 1;
+
+  // Name of the collector module that produced this observation.
+  string collector_name = 2;
+
+  // Target asset/resource identifier within the agent scope (e.g., "s3://prod-bucket", "sshd_config").
+  string target_resource = 3;
+
+  // Observation timestamp in ISO-8601 UTC.
+  string collected_at = 4;
+
+  // SHA-256 hash of the raw local configuration snapshot used as tamper-evident proof.
+  string evidence_sha256 = 5;
+
+  // Strictly typed value — free-form text fields are intentionally disallowed.
+  oneof typed_value {
+    bool bool_val = 10;
+    int64 int_val = 11;
+    double double_val = 12;
+    string enum_val = 13;
+    StringList list_val = 14;
+    string date_val = 15; // YYYY-MM-DD
+  }
+}
+
+message ReportFactsRequest {
+  // Unique idempotency key generated by the agent per batch (UUIDv4).
+  string report_id = 1;
+  string agent_id = 2;
+  string policy_version = 3;
+  string reported_at = 4; // ISO-8601 UTC
+
+  // Optional correlation ID if triggered by a ManagerCommand (COMMAND_TYPE_COLLECT_NOW).
+  string command_id = 5;
+
+  repeated FactObservation observations = 6;
+}
+
+message RejectedObservation {
+  string fact_key = 1;
+  FactRejectionCode code = 2;
+  string detail = 3;
+}
+
+message ReportFactsResponse {
+  string report_id = 1;
+  int32 accepted_count = 2;
+  int32 rejected_count = 3;
+  repeated RejectedObservation rejections = 4;
+
+  // True if accepting this batch triggered an automated posture re-evaluation.
+  bool evaluation_triggered = 5;
+  string evaluation_run_id = 6;
+}
+
+// -----------------------------------------------------------------------------
+// 4. Bidirectional Control Stream Messages
+// -----------------------------------------------------------------------------
+
+message ManagerCommand {
+  string command_id = 1;
+  CommandType type = 2;
+  string issued_at = 3; // ISO-8601 UTC
+  // Optional target collector names for scoped COLLECT_NOW.
+  repeated string target_collectors = 4;
+  // Attached when type == COMMAND_TYPE_UPDATE_POLICY.
+  CollectionPolicy updated_policy = 5;
+}
+
+message AgentEvent {
+  string agent_id = 1;
+  string timestamp = 2; // ISO-8601 UTC
+
+  oneof payload {
+    HeartbeatRequest heartbeat = 10;
+    CommandAck command_ack = 11;
+  }
+}
+
+message CommandAck {
+  string command_id = 1;
+  bool accepted = 2;
+  string status_code = 3; // e.g., "STARTED", "COMPLETED", "FAILED"
+}

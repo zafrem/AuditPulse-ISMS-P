@@ -1,0 +1,23 @@
+{
+  "name": "@auditpulse/agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start:cloud": "tsx src/cloud-agent.ts",
+    "start:host": "tsx src/host-agent.ts",
+    "start:db-idp": "tsx src/db-idp-agent.ts",
+    "start:all": "concurrently -n CLOUD,HOST,DB-IDP -c cyan,yellow,magenta \"npm run start:cloud\" \"npm run start:host\" \"npm run start:db-idp\"",
+    "once:all": "tsx src/run-all-once.ts"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.12.6",
+    "@grpc/proto-loader": "^0.7.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,417 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { CloudDownload, FileCode, Save, Upload } from 'lucide-react';
+import { api } from '../api';
+import type { FactFieldDefinition, PostureSnapshot } from '../types';
+
+interface PostureFormProps {
+  schema: FactFieldDefinition[];
+  posture: PostureSnapshot | null;
+  onChanged: () => Promise<void>;
+}
+
+export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onChanged }) => {
+  const [companyName, setCompanyName] = useState('');
+  const [values, setValues] = useState<Record<string, boolean | string | number | string[] | null>>({});
+  const [activeCategory, setActiveCategory] = useState<'company_profile' | 'technical' | 'administrative'>(
+    'company_profile',
+  );
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // 증적 등록 모달 상태
+  const [evidenceTarget, setEvidenceTarget] = useState<FactFieldDefinition | null>(null);
+  const [evDate, setEvDate] = useState(new Date().toISOString().slice(0, 10));
+  const [evCycle, setEvCycle] = useState(365);
+  const [evOwner, setEvOwner] = useState('보안기획팀');
+  const [evFile, setEvFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    if (!posture) return;
+    setCompanyName(posture.companyName);
+    const next: Record<string, boolean | string | number | string[] | null> = {};
+    for (const field of schema) {
+      next[field.key] = posture.facts[field.key]?.value ?? field.defaultValue;
+    }
+    setValues(next);
+  }, [posture, schema]);
+
+  const isVisible = (field: FactFieldDefinition): boolean => {
+    if (!field.visibleWhen || field.visibleWhen.length === 0) return true;
+    return field.visibleWhen.every((cond) => values[cond.fact] === cond.value);
+  };
+
+  const groupedFields = useMemo(() => {
+    const filtered = schema.filter((f) => f.category === activeCategory);
+    const map = new Map<string, FactFieldDefinition[]>();
+    for (const f of filtered) {
+      const list = map.get(f.section) ?? [];
+      list.push(f);
+      map.set(f.section, list);
+    }
+    return Array.from(map.entries());
+  }, [schema, activeCategory]);
+
+  const handleSave = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.updatePosture(companyName, values);
+      await onChanged();
+      setMessage('정형 현황이 저장되었고 결정론적 규칙 엔진으로 즉시 재평가가 완료되었습니다.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloudSync = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.runCloudConnector();
+      await onChanged();
+      setMessage(`클라우드(AWS Read-Only Mock) 커넥터에서 ${res.mappedCount}개 기술 설정을 자동 수집하고 재평가했습니다.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.importConfigFile(file);
+      await onChanged();
+      setMessage(`설정 파일(${file.name})에서 ${res.mappedCount}개 정형 필드를 자동 매핑하고 재평가했습니다.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSampleImport = async (sample: 'aws-json' | 'infra-yaml') => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const sampleData = await api.getSample(sample);
+      const res = await api.importConfigText(sampleData.content, sampleData.format);
+      await onChanged();
+      setMessage(
+        `샘플 파일(${sampleData.fileName})에서 ${res.mappedCount}개 항목을 자동 파싱·반영하고 재평가했습니다.`,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEvidenceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evidenceTarget) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.uploadEvidence({
+        factKey: evidenceTarget.key,
+        approvedDate: evDate,
+        renewalCycleDays: evCycle,
+        owner: evOwner,
+        documentType: 'COMPLIANCE_EVIDENCE',
+        file: evFile,
+        fileName: evFile?.name ?? `${evidenceTarget.key}_${evDate}.pdf`,
+      });
+      await onChanged();
+      setMessage(`증적(${evidenceTarget.label})이 등록되고 만료일 기준이 즉시 재평가되었습니다.`);
+      setEvidenceTarget(null);
+      setEvFile(null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="stack-lg">
+      {/* 자동 수집 / 설정 파일 임포트 패널 */}
+      <div className="card automation-panel">
+        <div>
+          <h3 className="card-title">자동 수집 및 인프라 설정 임포트 (자유 서술 배제 · 정형 스키마 강제)</h3>
+          <p className="text-sm text-muted">
+            인터뷰나 자유 텍스트 없이, 클라우드 API 커넥터 또는 JSON/YAML 설정 파일로 기술적 통제값을 일괄 수집하고
+            즉시 재평가합니다.
+          </p>
+        </div>
+        <div className="automation-actions">
+          <button className="btn btn-primary" onClick={handleCloudSync} disabled={busy}>
+            <CloudDownload size={16} /> AWS 커넥터 자동 수집 (Mock)
+          </button>
+          <label className="btn btn-outline file-btn">
+            <Upload size={16} /> JSON / YAML 설정 업로드
+            <input
+              type="file"
+              accept=".json,.yaml,.yml"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFileUpload(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          <button className="btn btn-outline" onClick={() => handleSampleImport('aws-json')} disabled={busy}>
+            <FileCode size={16} /> 샘플 AWS JSON 적용
+          </button>
+          <button className="btn btn-outline" onClick={() => handleSampleImport('infra-yaml')} disabled={busy}>
+            <FileCode size={16} /> 샘플 YAML 적용
+          </button>
+        </div>
+      </div>
+
+      {message && <div className="alert alert-success">{message}</div>}
+      {error && <div className="alert alert-error">{error}</div>}
+
+      {/* 기업명 및 카테고리 탭 */}
+      <div className="card">
+        <div className="section-header">
+          <div className="company-input-wrap">
+            <label className="text-xs text-muted">대상 기업명 (리포트 표기용)</label>
+            <input
+              type="text"
+              className="input-text"
+              value={companyName}
+              onChange={(e) => setCompanyName(e.target.value)}
+            />
+          </div>
+          <button className="btn btn-primary" onClick={handleSave} disabled={busy}>
+            <Save size={16} /> {busy ? '저장 및 재평가 중...' : '정형 입력 저장 & 즉시 재평가'}
+          </button>
+        </div>
+
+        <div className="subtabs">
+          <button
+            className={`subtab ${activeCategory === 'company_profile' ? 'active' : ''}`}
+            onClick={() => setActiveCategory('company_profile')}
+          >
+            1. 기업 프로필 (적용대상 분기)
+          </button>
+          <button
+            className={`subtab ${activeCategory === 'technical' ? 'active' : ''}`}
+            onClick={() => setActiveCategory('technical')}
+          >
+            2. 기술적 보호대책 (설정값)
+          </button>
+          <button
+            className={`subtab ${activeCategory === 'administrative' ? 'active' : ''}`}
+            onClick={() => setActiveCategory('administrative')}
+          >
+            3. 관리적·개인정보 통제 & 증적
+          </button>
+        </div>
+
+        <div className="stack-md">
+          {groupedFields.map(([section, fields]) => (
+            <div key={section} className="form-section">
+              <h4 className="form-section-title">{section}</h4>
+              <div className="field-grid">
+                {fields.map((field) => {
+                  const visible = isVisible(field);
+                  const val = values[field.key];
+                  const source = posture?.facts[field.key]?.source ?? 'DEFAULT';
+                  const ev = posture?.evidences[field.key];
+
+                  return (
+                    <div key={field.key} className={`field-card ${!visible ? 'field-disabled' : ''}`}>
+                      <div className="field-head">
+                        <label className="field-label">{field.label}</label>
+                        <span className="source-chip">{source}</span>
+                      </div>
+                      <p className="text-xs text-muted">{field.description}</p>
+
+                      {!visible ? (
+                        <div className="text-xs text-muted na-note">
+                          기업 프로필 조건에 따라 자동 해당없음(N/A) 처리됩니다.
+                        </div>
+                      ) : (
+                        <div className="field-control">
+                          {field.type === 'boolean' && (
+                            <div className="bool-toggle">
+                              <button
+                                type="button"
+                                className={`toggle-opt ${val === true ? 'yes' : ''}`}
+                                onClick={() => setValues((p) => ({ ...p, [field.key]: true }))}
+                              >
+                                예 (적용)
+                              </button>
+                              <button
+                                type="button"
+                                className={`toggle-opt ${val === false ? 'no' : ''}`}
+                                onClick={() => setValues((p) => ({ ...p, [field.key]: false }))}
+                              >
+                                아니오 (미적용)
+                              </button>
+                            </div>
+                          )}
+
+                          {(field.type === 'integer' || field.type === 'number') && (
+                            <div className="num-input-wrap">
+                              <input
+                                type="number"
+                                className="input-num"
+                                min={field.min}
+                                max={field.max}
+                                step={field.type === 'integer' ? 1 : 0.1}
+                                value={typeof val === 'number' ? val : 0}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const num = field.type === 'integer' ? parseInt(raw, 10) : parseFloat(raw);
+                                  setValues((p) => ({ ...p, [field.key]: Number.isNaN(num) ? 0 : num }));
+                                }}
+                              />
+                              {field.unit && <span className="unit-label">{field.unit}</span>}
+                            </div>
+                          )}
+
+                          {field.type === 'enum' && (
+                            <select
+                              className="input-select"
+                              value={typeof val === 'string' ? val : ''}
+                              onChange={(e) => setValues((p) => ({ ...p, [field.key]: e.target.value }))}
+                            >
+                              {field.options?.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {field.type === 'multi_select' && (
+                            <div className="checkbox-group">
+                              {field.options?.map((opt) => {
+                                const arr = Array.isArray(val) ? val : [];
+                                const checked = arr.includes(opt.value);
+                                return (
+                                  <label key={opt.value} className="check-chip">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        const nextArr = checked
+                                          ? arr.filter((x) => x !== opt.value)
+                                          : [...arr, opt.value];
+                                        setValues((p) => ({ ...p, [field.key]: nextArr }));
+                                      }}
+                                    />
+                                    <span>{opt.label}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {field.requiresEvidence && visible && (
+                        <div className="evidence-strip">
+                          <div className="text-xs">
+                            {ev ? (
+                              <>
+                                증적: <strong>{ev.fileName}</strong> (승인 {ev.approvedDate}, 주기 {ev.renewalCycleDays}
+                                일)
+                              </>
+                            ) : (
+                              <span className="text-fail">필수 증적 미등록</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-outline"
+                            onClick={() => {
+                              setEvidenceTarget(field);
+                              setEvDate(ev?.approvedDate ?? new Date().toISOString().slice(0, 10));
+                              setEvCycle(ev?.renewalCycleDays ?? field.defaultRenewalDays ?? 365);
+                              setEvOwner(ev?.owner ?? '보안기획팀');
+                            }}
+                          >
+                            증적 등록/갱신
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 증적 등록 모달 */}
+      {evidenceTarget && (
+        <div className="modal-backdrop">
+          <form className="modal-card" onSubmit={handleEvidenceSubmit}>
+            <h3>증적 메타데이터 및 파일 등록</h3>
+            <p className="text-sm text-muted">{evidenceTarget.label}</p>
+            <div className="stack-sm">
+              <label className="form-field-row">
+                <span>승인일 (YYYY-MM-DD)</span>
+                <input
+                  type="date"
+                  className="input-text"
+                  required
+                  value={evDate}
+                  onChange={(e) => setEvDate(e.target.value)}
+                />
+              </label>
+              <label className="form-field-row">
+                <span>유효기간 / 갱신주기 (일)</span>
+                <input
+                  type="number"
+                  className="input-text"
+                  min={1}
+                  max={1825}
+                  required
+                  value={evCycle}
+                  onChange={(e) => setEvCycle(parseInt(e.target.value, 10) || 365)}
+                />
+              </label>
+              <label className="form-field-row">
+                <span>담당 부서/담당자</span>
+                <input
+                  type="text"
+                  className="input-text"
+                  required
+                  value={evOwner}
+                  onChange={(e) => setEvOwner(e.target.value)}
+                />
+              </label>
+              <label className="form-field-row">
+                <span>증적 파일 (선택 · 미첨부 시 메타데이터 증적으로 해시 기록)</span>
+                <input type="file" onChange={(e) => setEvFile(e.target.files?.[0] ?? null)} />
+              </label>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-outline" onClick={() => setEvidenceTarget(null)}>
+                취소
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                등록 및 즉시 재평가
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

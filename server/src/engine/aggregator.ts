@@ -1,0 +1,136 @@
+import type {
+  AgentFactObservationRecord,
+  AggregatedFactSummary,
+  AggregationMode,
+  FactEntry,
+} from '../types.js';
+
+// 숫자형 중 "클수록 취약(최대 허용 기준)"인 항목 목록
+const MAX_IS_WORST_KEYS = new Set<string>([
+  'tech.access_rights_review_interval_days',
+  'tech.terminated_account_revoked_within_hours',
+  'tech.vulnerability_scan_interval_days',
+  'tech.backup_recovery_tested_within_days',
+]);
+
+// 보안 등급 Enum 순위 (숫자가 낮을수록 취약)
+const ENUM_SECURITY_RANK: Record<string, Record<string, number>> = {
+  'tech.tls_min_version': {
+    NONE: 0,
+    TLS_1_0: 1,
+    TLS_1_2: 2,
+    TLS_1_3: 3,
+  },
+};
+
+export function resolveAggregationMode(
+  factKey: string,
+  sampleValue: boolean | string | number | string[],
+): AggregationMode {
+  if (typeof sampleValue === 'boolean') return 'AND';
+  if (typeof sampleValue === 'number') {
+    return MAX_IS_WORST_KEYS.has(factKey) ? 'MAX' : 'MIN';
+  }
+  if (typeof sampleValue === 'string' && ENUM_SECURITY_RANK[factKey]) {
+    return 'LOWEST_TIER';
+  }
+  if (Array.isArray(sampleValue)) return 'INTERSECTION';
+  return 'LATEST';
+}
+
+/**
+ * 다중 에이전트 수집 팩트의 결정론적 보수적 집계 (Worst-Case / Weakest-Link Aggregation)
+ */
+export function aggregateAgentFacts(observations: AgentFactObservationRecord[]): {
+  factUpdates: Record<string, FactEntry>;
+  summaries: AggregatedFactSummary[];
+} {
+  const byFact = new Map<string, AgentFactObservationRecord[]>();
+  for (const obs of observations) {
+    const list = byFact.get(obs.factKey) ?? [];
+    list.push(obs);
+    byFact.set(obs.factKey, list);
+  }
+
+  const factUpdates: Record<string, FactEntry> = {};
+  const summaries: AggregatedFactSummary[] = [];
+
+  for (const [factKey, list] of Array.from(byFact.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+    const mode = resolveAggregationMode(factKey, list[0].value);
+    let aggregatedValue: boolean | string | number | string[] = list[0].value;
+    let weakest: AgentFactObservationRecord[] = [];
+
+    if (mode === 'AND') {
+      const boolResult = list.every((o) => o.value === true);
+      aggregatedValue = boolResult;
+      weakest = boolResult ? list : list.filter((o) => o.value === false);
+    } else if (mode === 'MIN') {
+      const minVal = Math.min(...list.map((o) => Number(o.value)));
+      aggregatedValue = minVal;
+      weakest = list.filter((o) => Number(o.value) === minVal);
+    } else if (mode === 'MAX') {
+      const maxVal = Math.max(...list.map((o) => Number(o.value)));
+      aggregatedValue = maxVal;
+      weakest = list.filter((o) => Number(o.value) === maxVal);
+    } else if (mode === 'LOWEST_TIER') {
+      const rankMap = ENUM_SECURITY_RANK[factKey];
+      const minRank = Math.min(...list.map((o) => rankMap[String(o.value)] ?? 0));
+      const matched = list.filter((o) => (rankMap[String(o.value)] ?? 0) === minRank);
+      aggregatedValue = String(matched[0].value);
+      weakest = matched;
+    } else if (mode === 'INTERSECTION') {
+      const arrays = list.map((o) => (Array.isArray(o.value) ? o.value : []));
+      let common = new Set<string>(arrays[0]);
+      for (let i = 1; i < arrays.length; i += 1) {
+        const nextSet = new Set<string>(arrays[i]);
+        common = new Set(Array.from(common).filter((x) => nextSet.has(x)));
+      }
+      const intersection = Array.from(common).sort();
+      aggregatedValue = intersection;
+      // 전체 합집합 대비 누락 항목이 있는 에이전트를 weakest로 표기
+      const union = new Set<string>(arrays.flat());
+      const missing = list.filter((o) => {
+        const set = new Set(Array.isArray(o.value) ? o.value : []);
+        return Array.from(union).some((u) => !set.has(u));
+      });
+      weakest = missing.length > 0 ? missing : list;
+    } else {
+      const sorted = [...list].sort((a, b) => b.collectedAt.localeCompare(a.collectedAt));
+      aggregatedValue = sorted[0].value;
+      weakest = [sorted[0]];
+    }
+
+    const latestTime = [...list].sort((a, b) => b.collectedAt.localeCompare(a.collectedAt))[0].collectedAt;
+    factUpdates[factKey] = {
+      value: aggregatedValue,
+      source: 'AGENT_GRPC',
+      collectedAt: latestTime,
+    };
+
+    summaries.push({
+      factKey,
+      aggregationMode: mode,
+      aggregatedValue,
+      contributingCount: list.length,
+      weakestAgents: weakest.map((w) => ({
+        agentId: w.agentId,
+        displayName: w.displayName,
+        hostIdentifier: w.hostIdentifier,
+        networkZone: w.networkZone,
+        targetResource: w.targetResource,
+        value: w.value,
+        collectedAt: w.collectedAt,
+        evidenceSha256: w.evidenceSha256,
+      })),
+      allAgents: list.map((o) => ({
+        agentId: o.agentId,
+        displayName: o.displayName,
+        hostIdentifier: o.hostIdentifier,
+        value: o.value,
+        collectedAt: o.collectedAt,
+      })),
+    });
+  }
+
+  return { factUpdates, summaries };
+}

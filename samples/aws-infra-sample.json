@@ -1,0 +1,26 @@
+{
+  "companyName": "(주)샘플테크 (AWS 보안 강화 적용)",
+  "aws": {
+    "iam": {
+      "adminMfaEnforced": true,
+      "passwordMinLength": 12,
+      "passwordComplexityTypes": 3,
+      "accessReviewIntervalDays": 90,
+      "terminatedRevokeHours": 4
+    },
+    "cloudtrail": {
+      "retentionDays": 730,
+      "monthlyAuditEnabled": true
+    },
+    "s3": {
+      "blockPublicAccess": true
+    },
+    "security": {
+      "tlsMinVersion": "TLS_1_3",
+      "encryptedFields": ["PASSWORD_HASH", "UNIQUE_ID", "BANK_ACCOUNT"],
+      "vulnerabilityScanIntervalDays": 90,
+      "backupRecoveryTestedWithinDays": 45,
+      "antimalwareAutoUpdate": true
+    }
+  }
+}
