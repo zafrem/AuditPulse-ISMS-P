@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import { describeAge, isStaleFact } from './freshness.js';
+import { isOverrideActive } from './merge.js';
 import type {
   ConditionClause,
+  DataQualityIssue,
   ConditionGroup,
   DomainSummary,
   EvaluationRule,
@@ -22,18 +25,45 @@ function evaluateClause(
   clause: ConditionClause,
   facts: PostureSnapshot['facts'],
   referenceDate: Date,
-): { passed: boolean; observed: unknown; source: InputSource; detail: string } {
+): {
+  passed: boolean;
+  /** true: 값이 없거나 오래되어 참/거짓을 결정할 수 없음 (3값 논리의 UNKNOWN) */
+  missing: boolean;
+  observed: unknown;
+  source: InputSource;
+  detail: string;
+  quality: DataQualityIssue[];
+} {
   const entry = facts[clause.fact];
   const observed = entry?.value ?? null;
   const source: InputSource = entry?.source ?? 'DEFAULT';
+  const quality: DataQualityIssue[] = [];
 
   if (observed === null || observed === undefined) {
-    return {
-      passed: false,
-      observed: null,
-      source,
-      detail: `${clause.fact} 미입력`,
-    };
+    const detail = `${clause.fact} 미입력`;
+    quality.push({ factKey: clause.fact, issue: 'MISSING', detail });
+    return { passed: false, missing: true, observed: null, source, detail, quality };
+  }
+
+  if (entry && isStaleFact(entry, referenceDate)) {
+    const detail = `${clause.fact} 관측값 오래됨 (${source}, 수집 ${describeAge(entry, referenceDate)})`;
+    quality.push({ factKey: clause.fact, issue: 'STALE', detail });
+    return { passed: false, missing: true, observed, source, detail, quality };
+  }
+
+  if (entry && source === 'DEFAULT') {
+    quality.push({
+      factKey: clause.fact,
+      issue: 'DEFAULT_VALUE',
+      detail: `${clause.fact} 초기 기본값 사용 중 (실제 확인 필요)`,
+    });
+  }
+  if (entry && isOverrideActive(entry, referenceDate) && entry.override) {
+    quality.push({
+      factKey: clause.fact,
+      issue: 'MANUAL_OVERRIDE',
+      detail: `${clause.fact} 수동 오버라이드 적용 (${entry.override.reasonCode}, ${entry.override.actor}, ~${entry.override.expiresAt.slice(0, 10)})`,
+    });
   }
 
   let passed = false;
@@ -82,7 +112,7 @@ function evaluateClause(
   }
 
   const detail = `${clause.fact}(${JSON.stringify(observed)}) ${clause.op} ${JSON.stringify(clause.value)} → ${passed ? '충족' : '미충족'}`;
-  return { passed, observed, source, detail };
+  return { passed, missing: false, observed, source, detail, quality };
 }
 
 function evaluateGroup(
@@ -90,17 +120,23 @@ function evaluateGroup(
   facts: PostureSnapshot['facts'],
   referenceDate: Date,
 ): {
+  /** 누락 값을 불충족으로 간주했을 때의 결과 (확정 충족) */
   passed: boolean;
+  /** 누락 값이 모두 충족으로 채워진다고 가정했을 때의 결과 (false면 확정 불충족) */
+  possible: boolean;
   partial: boolean;
   observedFacts: Record<string, { value: unknown; source: InputSource }>;
   failedDetails: string[];
   allDetails: string[];
+  quality: DataQualityIssue[];
 } {
   const observedFacts: Record<string, { value: unknown; source: InputSource }> = {};
   const failedDetails: string[] = [];
   const allDetails: string[] = [];
+  const quality: DataQualityIssue[] = [];
 
   let allPassed = true;
+  let allPossible = true;
   let allCount = 0;
   let allSuccessCount = 0;
 
@@ -110,27 +146,34 @@ function evaluateGroup(
       const r = evaluateClause(clause, facts, referenceDate);
       observedFacts[clause.fact] = { value: r.observed, source: r.source };
       allDetails.push(r.detail);
+      quality.push(...r.quality);
       if (r.passed) {
         allSuccessCount += 1;
       } else {
         allPassed = false;
         failedDetails.push(r.detail);
+        if (!r.missing) allPossible = false;
       }
     }
   }
 
   let anyPassed = true;
+  let anyPossible = true;
   if (group.any && group.any.length > 0) {
     anyPassed = false;
+    anyPossible = false;
     const anyFailed: string[] = [];
     for (const clause of group.any) {
       const r = evaluateClause(clause, facts, referenceDate);
       observedFacts[clause.fact] = { value: r.observed, source: r.source };
       allDetails.push(r.detail);
+      quality.push(...r.quality);
       if (r.passed) {
         anyPassed = true;
+        anyPossible = true;
       } else {
         anyFailed.push(r.detail);
+        if (r.missing) anyPossible = true;
       }
     }
     if (!anyPassed) {
@@ -139,8 +182,19 @@ function evaluateGroup(
   }
 
   const passed = allPassed && anyPassed;
+  const possible = allPossible && anyPossible;
   const partial = !passed && allCount > 1 && allSuccessCount > 0;
-  return { passed, partial, observedFacts, failedDetails, allDetails };
+  return { passed, possible, partial, observedFacts, failedDetails, allDetails, quality };
+}
+
+function dedupeQuality(items: DataQualityIssue[]): DataQualityIssue[] {
+  const seen = new Set<string>();
+  return items.filter((q) => {
+    const k = `${q.factKey}|${q.issue}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 function evaluateEvidence(
@@ -207,8 +261,27 @@ export function evaluateRule(
   posture: PostureSnapshot,
   referenceDate = new Date(),
 ): RuleEvaluationItem {
+  let applicabilityQuality: DataQualityIssue[] = [];
   if (rule.applicability) {
     const appRes = evaluateGroup(rule.applicability, posture.facts, referenceDate);
+    if (!appRes.passed && appRes.possible) {
+      // 적용 여부 자체를 결정할 수 없음: N/A로 빠지면 준수율이 부풀려지므로 UNKNOWN으로 분리한다.
+      return {
+        ruleId: rule.ruleId,
+        ruleVersion: rule.version,
+        domain: rule.domain,
+        ismspControlCode: rule.ismspControlCode,
+        ismspControlName: rule.ismspControlName,
+        title: rule.title,
+        severity: rule.severity,
+        status: 'UNKNOWN',
+        reason: `적용 여부 판단 불가 - 입력/수집 필요: ${appRes.failedDetails.join('; ')}`,
+        observedFacts: appRes.observedFacts,
+        dataQuality: dedupeQuality(appRes.quality),
+        lawReferences: rule.lawReferences,
+        remediation: rule.remediation,
+      };
+    }
     if (!appRes.passed) {
       return {
         ruleId: rule.ruleId,
@@ -225,6 +298,7 @@ export function evaluateRule(
         remediation: rule.remediation,
       };
     }
+    applicabilityQuality = appRes.quality;
   }
 
   const evalRes = evaluateGroup(rule.evaluation, posture.facts, referenceDate);
@@ -233,8 +307,12 @@ export function evaluateRule(
   let status: EvaluationStatus;
   let reason: string;
 
-  if (!evalRes.passed) {
-    status = evalRes.partial ? 'PARTIAL' : 'FAIL';
+  if (!evalRes.passed && evalRes.possible && evRes.statusOverride !== 'FAIL') {
+    // 값이 없거나 오래되어 충족 여부를 단정할 수 없음 (확정 FAIL과 구분)
+    status = 'UNKNOWN';
+    reason = `판정 불가 - 입력/수집 필요: ${evalRes.failedDetails.join('; ')}`;
+  } else if (!evalRes.passed) {
+    status = evalRes.partial && !evalRes.possible ? 'PARTIAL' : 'FAIL';
     reason = `기준 미충족: ${evalRes.failedDetails.join('; ')}`;
     if (evRes.statusOverride === 'FAIL' && evRes.reason) {
       reason = `${reason} / ${evRes.reason}`;
@@ -261,6 +339,7 @@ export function evaluateRule(
     status,
     reason,
     observedFacts: evalRes.observedFacts,
+    dataQuality: dedupeQuality([...applicabilityQuality, ...evalRes.quality]),
     evidenceStatus: evRes.evidenceStatus,
     lawReferences: rule.lawReferences,
     remediation: rule.remediation,
@@ -287,6 +366,8 @@ export function runDeterministicEvaluation(params: {
     const partial = items.filter((r) => r.status === 'PARTIAL').length;
     const fail = items.filter((r) => r.status === 'FAIL').length;
     const na = items.filter((r) => r.status === 'N/A').length;
+    const unknown = items.filter((r) => r.status === 'UNKNOWN').length;
+    // UNKNOWN은 적용 대상이면서 충족이 확인되지 않은 항목이므로 분모에 포함한다(보수적).
     const applicable = items.length - na;
     // WARN은 현재 충족 상태(만료 임박 경고)로 간주하되 대시보드·리포트에 별도 경고 표시
     const complianceRate =
@@ -301,6 +382,7 @@ export function runDeterministicEvaluation(params: {
       partial,
       fail,
       na,
+      unknown,
       complianceRate,
     };
   });
@@ -310,6 +392,7 @@ export function runDeterministicEvaluation(params: {
   const partialCount = results.filter((r) => r.status === 'PARTIAL').length;
   const failCount = results.filter((r) => r.status === 'FAIL').length;
   const naCount = results.filter((r) => r.status === 'N/A').length;
+  const unknownCount = results.filter((r) => r.status === 'UNKNOWN').length;
   const applicableRules = results.length - naCount;
   const complianceRate =
     applicableRules === 0 ? 100 : Math.round(((passCount + warnCount) / applicableRules) * 1000) / 10;
@@ -342,6 +425,7 @@ export function runDeterministicEvaluation(params: {
       partialCount,
       failCount,
       naCount,
+      unknownCount,
       complianceRate,
       previousComplianceRate: params.previousComplianceRate,
       deltaRate,

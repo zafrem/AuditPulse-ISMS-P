@@ -29,6 +29,7 @@ const STATUS_BADGE: Record<RuleEvaluationItem['status'], { label: string; cls: s
   PARTIAL: { label: '부분충족', cls: 'badge-partial' },
   FAIL: { label: '미충족 (FAIL)', cls: 'badge-fail' },
   'N/A': { label: '해당없음', cls: 'badge-na' },
+  UNKNOWN: { label: '판정불가 (입력필요)', cls: 'badge-unknown' },
 };
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -47,7 +48,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     if (!evaluation) return [];
     if (filterStatus === 'ALL') return evaluation.results;
     if (filterStatus === 'ISSUES') {
-      return evaluation.results.filter((r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN');
+      return evaluation.results.filter(
+        (r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN' || r.status === 'UNKNOWN',
+      );
     }
     return evaluation.results.filter((r) => r.status === filterStatus);
   }, [evaluation, filterStatus]);
@@ -106,21 +109,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         <div className="report-bar">
           <span className="report-label">리포트 즉시 추출:</span>
-          <a className="btn btn-sm btn-report" href={api.getReportUrl(evaluation.id, 'pdf')}>
+          <button type="button" className="btn btn-sm btn-report" onClick={() => void api.downloadReport(evaluation.id, 'pdf')}>
             <FileText size={14} /> PDF
-          </a>
-          <a className="btn btn-sm btn-report" href={api.getReportUrl(evaluation.id, 'xlsx')}>
+          </button>
+          <button type="button" className="btn btn-sm btn-report" onClick={() => void api.downloadReport(evaluation.id, 'xlsx')}>
             <FileSpreadsheet size={14} /> Excel
-          </a>
-          <a className="btn btn-sm btn-outline" href={api.getReportUrl(evaluation.id, 'csv')}>
+          </button>
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'csv')}>
             <Download size={14} /> CSV
-          </a>
-          <a className="btn btn-sm btn-outline" href={api.getReportUrl(evaluation.id, 'md')}>
+          </button>
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'md')}>
             <Download size={14} /> Markdown
-          </a>
-          <a className="btn btn-sm btn-outline" href={api.getReportUrl(evaluation.id, 'json')}>
+          </button>
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'json')}>
             <Download size={14} /> JSON
-          </a>
+          </button>
         </div>
       </div>
 
@@ -139,7 +142,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             )}
           </div>
           <div className="kpi-sub">
-            적용 대상 {summary.applicableRules}건 / 전체 {summary.totalRules}건 (N/A {summary.naCount}건 자동 제외)
+            적용 대상 {summary.applicableRules}건 / 전체 {summary.totalRules}건 (N/A {summary.naCount}건 자동 제외 · 판정불가 {summary.unknownCount ?? 0}건은 미충족과 동일하게 분모 포함)
           </div>
         </div>
 
@@ -184,7 +187,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <strong>{d.domain}</strong>
                   <span>
                     <strong>{d.complianceRate}%</strong> (충족 {d.pass} · 임박 {d.warn} · 미충족 {d.fail + d.partial} ·
-                    N/A {d.na})
+                    판정불가 {d.unknown ?? 0} · N/A {d.na})
                   </span>
                 </div>
                 <div className="progress-track">
@@ -240,6 +243,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               ['ISSUES', '미충족+임박'],
               ['FAIL', '미충족'],
               ['WARN', '만료임박'],
+              ['UNKNOWN', '판정불가'],
               ['PASS', '충족'],
               ['N/A', '해당없음'],
             ].map(([val, lbl]) => (
@@ -320,6 +324,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div>
               <h4>판정 근거 및 관찰된 정형 입력값</h4>
               <p className="text-sm">{selectedItem.reason}</p>
+              {selectedItem.dataQuality && selectedItem.dataQuality.length > 0 && (
+                <ul className="dq-list">
+                  {selectedItem.dataQuality.map((q) => (
+                    <li key={`${q.factKey}-${q.issue}`}>{q.detail}</li>
+                  ))}
+                </ul>
+              )}
               <ul className="fact-list">
                 {Object.entries(selectedItem.observedFacts).map(([k, v]) => (
                   <li key={k}>

@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
+import fs from 'node:fs';
 import { PROTO_PATH } from './paths.js';
+import { isProduction, safeEqual } from './auth.js';
 import { FACT_SCHEMA, validateFactValue } from './engine/schema.js';
 import { aggregateAgentFacts } from './engine/aggregator.js';
+import { mergeFacts } from './engine/merge.js';
 import type { AuditPulseStore } from './db.js';
 import type { ContinuousMonitor } from './scheduler.js';
 import type {
@@ -14,7 +17,8 @@ import type {
   QueuedAgentCommand,
 } from './types.js';
 
-export const DEFAULT_ENROLLMENT_TOKEN = process.env.AGENT_ENROLLMENT_TOKEN?.trim() || 'auditpulse-dev-token';
+const DEV_ENROLLMENT_TOKEN = 'auditpulse-dev-token';
+export const DEFAULT_ENROLLMENT_TOKEN = process.env.AGENT_ENROLLMENT_TOKEN?.trim() || DEV_ENROLLMENT_TOKEN;
 export const DEFAULT_POLICY_VERSION = 'policy-2026.1';
 const HEARTBEAT_INTERVAL_SEC = 30;
 const COLLECT_INTERVAL_SEC = 120;
@@ -99,7 +103,11 @@ export class AgentManagerCore {
     private readonly store: AuditPulseStore,
     private readonly monitor: ContinuousMonitor,
     private readonly enrollmentToken = DEFAULT_ENROLLMENT_TOKEN,
-  ) {}
+  ) {
+    if (isProduction() && (enrollmentToken === DEV_ENROLLMENT_TOKEN || enrollmentToken.length < 16)) {
+      throw new Error('운영 환경에서는 AGENT_ENROLLMENT_TOKEN을 기본값이 아닌 16자 이상의 값으로 설정해야 합니다.');
+    }
+  }
 
   public buildPolicy(capabilities: string[]) {
     const allAllowedKeys = FACT_SCHEMA.map((f) => f.key);
@@ -117,7 +125,7 @@ export class AgentManagerCore {
   }
 
   public handleRegisterAgent(req: ProtoRegisterRequest) {
-    if (!req.enrollment_token || req.enrollment_token !== this.enrollmentToken) {
+    if (!req.enrollment_token || !safeEqual(req.enrollment_token, this.enrollmentToken)) {
       throw Object.assign(new Error('유효하지 않은 Enrollment Token입니다.'), {
         code: grpc.status.UNAUTHENTICATED,
       });
@@ -146,6 +154,7 @@ export class AgentManagerCore {
       capabilities: req.capabilities ?? [],
       labels: req.labels ?? {},
       sessionToken,
+      tokenExpiresAt,
       healthState: 'AGENT_HEALTH_STATE_ONLINE',
       registeredAt: existing?.registeredAt ?? now,
       lastHeartbeatAt: now,
@@ -290,10 +299,8 @@ export class AgentManagerCore {
         ...currentPosture,
         id: `posture-agt-${Date.now()}`,
         updatedAt: now,
-        facts: {
-          ...currentPosture.facts,
-          ...factUpdates,
-        },
+        // 자동 수집값 우선. 단, 사유 코드와 함께 설정된 유효한 수동 오버라이드는 유지한다.
+        facts: mergeFacts(currentPosture.facts, factUpdates, { actor: `AGENT:${agent.displayName}` }).facts,
       };
       this.store.savePostureSnapshot(nextPosture);
 
@@ -395,8 +402,14 @@ export class AgentManagerCore {
         code: grpc.status.UNAUTHENTICATED,
       });
     }
-    if (authToken && authToken !== agent.sessionToken) {
-      throw Object.assign(new Error('에이전트 세션 토큰이 일치하지 않습니다.'), {
+    // 토큰은 필수: 누락·불일치·만료 모두 거부한다. (만료 정보가 없는 구형 레코드도 재등록 필요)
+    if (!authToken || !safeEqual(authToken, agent.sessionToken)) {
+      throw Object.assign(new Error('에이전트 세션 토큰이 없거나 일치하지 않습니다.'), {
+        code: grpc.status.UNAUTHENTICATED,
+      });
+    }
+    if (!agent.tokenExpiresAt || Date.parse(agent.tokenExpiresAt) <= Date.now()) {
+      throw Object.assign(new Error('에이전트 세션 토큰이 만료되었습니다. 재등록이 필요합니다.'), {
         code: grpc.status.UNAUTHENTICATED,
       });
     }
@@ -408,6 +421,27 @@ export class AgentManagerCore {
     if (!raw) return undefined;
     const str = String(raw);
     return str.startsWith('Bearer ') ? str.slice(7).trim() : str.trim();
+  }
+
+  /**
+   * GRPC_TLS_CERT / GRPC_TLS_KEY 설정 시 TLS, GRPC_TLS_CA까지 설정하면 클라이언트 인증서를 요구하는 mTLS.
+   * 운영 환경에서는 평문 gRPC를 명시적(GRPC_ALLOW_INSECURE=true)으로 허용하지 않는 한 거부한다.
+   */
+  private buildServerCredentials(): grpc.ServerCredentials {
+    const certPath = process.env.GRPC_TLS_CERT?.trim();
+    const keyPath = process.env.GRPC_TLS_KEY?.trim();
+    const caPath = process.env.GRPC_TLS_CA?.trim();
+    if (certPath && keyPath) {
+      return grpc.ServerCredentials.createSsl(
+        caPath ? fs.readFileSync(caPath) : null,
+        [{ cert_chain: fs.readFileSync(certPath), private_key: fs.readFileSync(keyPath) }],
+        Boolean(caPath),
+      );
+    }
+    if (isProduction() && process.env.GRPC_ALLOW_INSECURE !== 'true') {
+      throw new Error('운영 환경에서는 gRPC TLS(GRPC_TLS_CERT/GRPC_TLS_KEY[/GRPC_TLS_CA])가 필요합니다.');
+    }
+    return grpc.ServerCredentials.createInsecure();
   }
 
   public async startGrpcServer(port = Number(process.env.GRPC_PORT ?? 50051)): Promise<number> {
@@ -475,21 +509,28 @@ export class AgentManagerCore {
         let boundAgentId: string | null = null;
         const token = this.extractBearerToken(call.metadata);
 
+        const rejectStream = (err: unknown) => {
+          const e = err as Error & { code?: number };
+          if (boundAgentId) this.activeStreams.delete(boundAgentId);
+          call.destroy(Object.assign(new Error(e.message), { code: e.code ?? grpc.status.UNAUTHENTICATED }));
+        };
+
         call.on('data', (event) => {
-          if (event.agent_id && !boundAgentId) {
-            const agentId = event.agent_id;
-            boundAgentId = agentId;
-            this.activeStreams.set(agentId, call);
-          }
-          if (event.heartbeat) {
-            try {
+          try {
+            if (event.agent_id && !boundAgentId) {
+              // 스트림 바인딩 전에 반드시 토큰 인증 (타 에이전트 스트림 가로채기 방지)
+              this.authenticateAgent(event.agent_id, token);
+              boundAgentId = event.agent_id;
+              this.activeStreams.set(event.agent_id, call);
+            }
+            if (event.heartbeat) {
               const res = this.handleHeartbeat(event.heartbeat, token);
               for (const cmd of res.commands) {
                 call.write(cmd);
               }
-            } catch {
-              // ignore unauthenticated stream event
             }
+          } catch (err) {
+            rejectStream(err);
           }
         });
 
@@ -504,7 +545,7 @@ export class AgentManagerCore {
     });
 
     const bound = await new Promise<number>((resolve, reject) => {
-      server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (err, actualPort) => {
+      server.bindAsync(`0.0.0.0:${port}`, this.buildServerCredentials(), (err, actualPort) => {
         if (err) reject(err);
         else resolve(actualPort);
       });

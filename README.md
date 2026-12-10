@@ -40,6 +40,9 @@ npm test
 ## 환경변수 설정 (선택)
 `.env.example`을 참고하여 필요 시 환경변수를 지정할 수 있습니다.
 - `PORT`: 서버 포트 (기본 `4000`)
+- `AUDITPULSE_API_TOKENS`: REST API 토큰·역할 (`이름:ROLE:토큰`, 쉼표 구분). 운영(`NODE_ENV=production`)에서는 필수이며, 대시보드는 최초 접속 시 토큰을 입력받습니다.
+- `AGENT_ENROLLMENT_TOKEN`: 에이전트 등록 토큰 (운영에서 기본값 금지)
+- `GRPC_TLS_CERT` / `GRPC_TLS_KEY` / `GRPC_TLS_CA`: gRPC TLS·mTLS (운영 필수), 에이전트는 `AGENT_TLS_*`
 - `CONTINUOUS_INTERVAL_SECONDS`: 상시 자동 분석 주기(초, 기본 `300`)
 - `LAW_API_OC`: 국가법령정보센터 Open API 인증키 (미설정 시 내장 기준 + 개정 시뮬레이션 모드)
 - `OPENAI_API_KEY`: 법령 Diff 요약 보조용 LLM 키 (공개 법령 텍스트만 전송, 사내 현황·증적 미전송)

@@ -33,10 +33,32 @@ export interface FactFieldDefinition {
   visibleWhen?: ConditionClause[];
 }
 
+/** 자동 수집값을 수동 입력으로 덮어쓸 때 선택하는 사유 코드 (자유 서술 배제) */
+export type OverrideReasonCode =
+  | 'COLLECTOR_MISCONFIGURED'
+  | 'OUT_OF_SCOPE_SYSTEM'
+  | 'COMPENSATING_CONTROL_VERIFIED'
+  | 'MANUAL_VERIFICATION_COMPLETED';
+
+export interface FactOverride {
+  reasonCode: OverrideReasonCode;
+  actor: string;
+  overriddenAt: string;
+  /** 이 시각 이후에는 자동 수집값이 다시 우선한다 */
+  expiresAt: string;
+  /** 덮어쓰기 직전의 자동 수집값 */
+  previous: { value: FactValue; source: InputSource; collectedAt: string };
+  /** 오버라이드 유효 기간 중 새로 수집된 자동 수집값 (참고용, 판정에는 미반영) */
+  latestAuto?: { value: FactValue; source: InputSource; collectedAt: string };
+}
+
+export type FactValue = boolean | string | number | string[] | null;
+
 export interface FactEntry {
-  value: boolean | string | number | string[] | null;
+  value: FactValue;
   source: InputSource;
   collectedAt: string;
+  override?: FactOverride;
 }
 
 export interface EvidenceRecord {
@@ -125,7 +147,14 @@ export interface EvaluationRule {
   };
 }
 
-export type EvaluationStatus = 'PASS' | 'WARN' | 'PARTIAL' | 'FAIL' | 'N/A';
+/** UNKNOWN: 입력 누락·관측값 만료로 판정 또는 적용 여부를 결정할 수 없음 (N/A·FAIL과 구분) */
+export type EvaluationStatus = 'PASS' | 'WARN' | 'PARTIAL' | 'FAIL' | 'N/A' | 'UNKNOWN';
+
+export interface DataQualityIssue {
+  factKey: string;
+  issue: 'MISSING' | 'STALE' | 'DEFAULT_VALUE' | 'MANUAL_OVERRIDE';
+  detail: string;
+}
 
 export interface RuleEvaluationItem {
   ruleId: string;
@@ -138,6 +167,8 @@ export interface RuleEvaluationItem {
   status: EvaluationStatus;
   reason: string;
   observedFacts: Record<string, { value: unknown; source: InputSource }>;
+  /** 판정에 사용된 팩트의 데이터 품질 이슈 (누락·오래됨·기본값·수동 오버라이드) */
+  dataQuality?: DataQualityIssue[];
   evidenceStatus?: {
     attached: boolean;
     fileName?: string;
@@ -162,6 +193,7 @@ export interface DomainSummary {
   partial: number;
   fail: number;
   na: number;
+  unknown: number;
   complianceRate: number;
 }
 
@@ -173,6 +205,7 @@ export interface EvaluationSummary {
   partialCount: number;
   failCount: number;
   naCount: number;
+  unknownCount: number;
   complianceRate: number;
   previousComplianceRate: number | null;
   deltaRate: number | null;
@@ -260,6 +293,8 @@ export interface AgentNodeRecord {
   capabilities: string[];
   labels: Record<string, string>;
   sessionToken: string;
+  /** 세션 토큰 만료 시각(ISO). 만료 시 재등록 필요 */
+  tokenExpiresAt?: string;
   healthState: string;
   registeredAt: string;
   lastHeartbeatAt: string;

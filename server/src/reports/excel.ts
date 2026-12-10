@@ -7,6 +7,7 @@ const STATUS_FILL: Record<EvaluationStatus, string> = {
   PARTIAL: 'FFFFEDD5',
   FAIL: 'FFFEE2E2',
   'N/A': 'FFF1F5F9',
+  UNKNOWN: 'FFE0E7FF',
 };
 
 export async function generateExcelReport(
@@ -38,6 +39,7 @@ export async function generateExcelReport(
     { metric: '전체 / 적용 / 해당없음(N/A)', value: `${s.totalRules} / ${s.applicableRules} / ${s.naCount}` },
     { metric: '충족(PASS) / 만료임박(WARN)', value: `${s.passCount} / ${s.warnCount}` },
     { metric: '부분충족(PARTIAL) / 미충족(FAIL)', value: `${s.partialCount} / ${s.failCount}` },
+    { metric: '판정 불가(UNKNOWN: 입력·수집 필요)', value: `${s.unknownCount ?? 0}` },
     {
       metric: '면책 고지',
       value: '본 자료는 내부 자체 점검용 자동 분석 결과이며 법률 자문이나 공식 인증심사를 대체하지 않습니다.',
@@ -50,7 +52,7 @@ export async function generateExcelReport(
   for (const d of s.domainSummaries) {
     summarySheet.addRow({
       metric: d.domain,
-      value: `${d.complianceRate}% (충족 ${d.pass}, 임박 ${d.warn}, 미충족 ${d.fail + d.partial}, N/A ${d.na})`,
+      value: `${d.complianceRate}% (충족 ${d.pass}, 임박 ${d.warn}, 미충족 ${d.fail + d.partial}, 판정불가 ${d.unknown ?? 0}, N/A ${d.na})`,
     });
   }
 

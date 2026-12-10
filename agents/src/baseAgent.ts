@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,7 +87,18 @@ function createGrpcClient(address: string): grpc.Client & Record<string, (...arg
       };
     };
   };
-  return new protoObj.auditpulse.agent.v1.AgentManager(address, grpc.credentials.createInsecure());
+  // AGENT_TLS_CA 설정 시 TLS, AGENT_TLS_CERT/AGENT_TLS_KEY까지 설정하면 mTLS
+  const caPath = process.env.AGENT_TLS_CA?.trim();
+  const certPath = process.env.AGENT_TLS_CERT?.trim();
+  const keyPath = process.env.AGENT_TLS_KEY?.trim();
+  const creds = caPath
+    ? grpc.credentials.createSsl(
+        fs.readFileSync(caPath),
+        keyPath ? fs.readFileSync(keyPath) : undefined,
+        certPath ? fs.readFileSync(certPath) : undefined,
+      )
+    : grpc.credentials.createInsecure();
+  return new protoObj.auditpulse.agent.v1.AgentManager(address, creds);
 }
 
 function unaryCall<T>(

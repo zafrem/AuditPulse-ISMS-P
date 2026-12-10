@@ -8,9 +8,12 @@ import { FACT_SCHEMA, FACT_SCHEMA_VERSION, validatePosturePatch } from './engine
 import { parseStructuredConfig, runCloudConnectorMock } from './engine/configParser.js';
 import { runDeterministicEvaluation } from './engine/evaluator.js';
 import { readLawMarkdownContent, syncLawsAndProposeDraft } from './engine/lawSync.js';
+import { OVERRIDE_REASON_CODES, mergeFacts } from './engine/merge.js';
+import type { OverrideReasonCode } from './types.js';
 import { generatePdfReport } from './reports/pdf.js';
 import { generateCsvReport, generateExcelReport } from './reports/excel.js';
 import { generateJsonReport, generateMarkdownReport } from './reports/text.js';
+import { ALL_ROLES, AUDIT_READ_ROLES, COMPLIANCE_ROLES, WRITE_POSTURE_ROLES, actorName, authorize } from './auth.js';
 import type { AuditPulseStore } from './db.js';
 import type { ContinuousMonitor } from './scheduler.js';
 import type { AgentManagerCore } from './agentManager.js';
@@ -27,7 +30,7 @@ export function createApiRouter(
   });
 
   // 1. 정형 스키마 정의 조회 (UI 동적 렌더링용)
-  router.get('/schema', (_req, res) => {
+  router.get('/schema', authorize(...ALL_ROLES), (req, res) => {
     res.json({
       schemaVersion: FACT_SCHEMA_VERSION,
       fields: FACT_SCHEMA,
@@ -35,19 +38,46 @@ export function createApiRouter(
   });
 
   // 2. 현재 회사 현황 스냅샷 조회
-  router.get('/posture', (_req, res) => {
+  router.get('/posture', authorize(...ALL_ROLES), (req, res) => {
     res.json(store.getCurrentPosture());
   });
 
   // 3. 정형 웹 폼 현황 업데이트 + 즉시 자동 재평가
-  router.put('/posture', (req, res) => {
-    const body = req.body as { companyName?: string; facts?: Record<string, unknown> };
+  router.put('/posture', authorize(...WRITE_POSTURE_ROLES), (req, res) => {
+    const body = req.body as {
+      companyName?: string;
+      facts?: Record<string, unknown>;
+      overrides?: Record<string, string>;
+    };
     const current = store.getCurrentPosture();
     const now = new Date().toISOString();
 
     const { updates, errors } = validatePosturePatch(body.facts ?? {}, 'WEB_FORM');
     if (errors.length > 0) {
       res.status(400).json({ message: '정형 스키마 검증 실패', errors });
+      return;
+    }
+
+    // 자동 수집값을 수동으로 덮어쓰려면 사유 코드(Enum)가 필요하다. (FR-INP-005)
+    const overrides: Record<string, OverrideReasonCode> = {};
+    for (const [key, code] of Object.entries(body.overrides ?? {})) {
+      if (!OVERRIDE_REASON_CODES.includes(code as OverrideReasonCode)) {
+        res.status(400).json({
+          message: `허용되지 않은 오버라이드 사유 코드입니다: ${code}`,
+          allowedReasonCodes: OVERRIDE_REASON_CODES,
+        });
+        return;
+      }
+      overrides[key] = code as OverrideReasonCode;
+    }
+
+    const merged = mergeFacts(current.facts, updates, { actor: actorName(req), overrides });
+    if (merged.conflicts.length > 0) {
+      res.status(409).json({
+        message: '자동 수집값과 다른 수동 입력입니다. 덮어쓰려면 필드별 사유 코드를 선택하세요.',
+        conflicts: merged.conflicts,
+        allowedReasonCodes: OVERRIDE_REASON_CODES,
+      });
       return;
     }
 
@@ -59,26 +89,32 @@ export function createApiRouter(
           ? body.companyName.trim()
           : current.companyName,
       updatedAt: now,
-      facts: {
-        ...current.facts,
-        ...updates,
-      },
+      facts: merged.facts,
     };
 
     store.savePostureSnapshot(updatedSnapshot);
     store.addAuditLog(
-      'Compliance Admin',
+      actorName(req),
       'POSTURE_UPDATED',
       updatedSnapshot.id,
-      `웹 폼 정형 입력 ${Object.keys(updates).length}개 필드 갱신`,
+      `웹 폼 정형 입력 ${merged.applied.length + merged.overridden.length}개 필드 갱신`,
     );
+    for (const key of merged.overridden) {
+      const ov = merged.facts[key].override;
+      store.addAuditLog(
+        actorName(req),
+        'FACT_OVERRIDDEN',
+        key,
+        `자동 수집값(${JSON.stringify(ov?.previous.value)}, ${ov?.previous.source}) → 수동값(${JSON.stringify(merged.facts[key].value)}), 사유=${ov?.reasonCode}, 만료=${ov?.expiresAt.slice(0, 10)}`,
+      );
+    }
 
-    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', 'Compliance Admin');
+    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', actorName(req));
     res.json({ posture: updatedSnapshot, evaluation });
   });
 
   // 4. 인프라/보안 설정 파일(JSON/YAML) 업로드 임포트 + 즉시 자동 재평가
-  router.post('/posture/import', upload.single('file'), (req, res) => {
+  router.post('/posture/import', authorize(...WRITE_POSTURE_ROLES), upload.single('file'), (req, res) => {
     let rawText = '';
     let format: 'json' | 'yaml' = 'json';
 
@@ -100,57 +136,61 @@ export function createApiRouter(
     }
 
     const current = store.getCurrentPosture();
+    // 파일 임포트는 필드별 사유를 받을 수 없으므로, 신선한 자동 수집값과 충돌하는 항목은 건너뛰고 보고한다.
+    const merged = mergeFacts(current.facts, parsed.updates, { actor: actorName(req) });
     const updatedSnapshot = {
       ...current,
       id: `posture-${Date.now()}`,
       companyName: parsed.companyName ?? current.companyName,
       updatedAt: new Date().toISOString(),
-      facts: {
-        ...current.facts,
-        ...parsed.updates,
-      },
+      facts: merged.facts,
     };
 
     store.savePostureSnapshot(updatedSnapshot);
     store.addAuditLog(
-      'Compliance Admin',
+      actorName(req),
       'CONFIG_IMPORTED',
       updatedSnapshot.id,
-      `${format.toUpperCase()} 설정 파일 자동 매핑 ${parsed.mappedCount}개 필드 적용`,
+      `${format.toUpperCase()} 설정 파일 자동 매핑 ${merged.applied.length}/${parsed.mappedCount}개 필드 적용, 자동수집값과 충돌로 제외 ${merged.conflicts.length}개`,
     );
 
-    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', 'CONFIG_IMPORTER');
+    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', actorName(req));
     res.json({
       mappedCount: parsed.mappedCount,
-      warnings: parsed.warnings,
+      appliedCount: merged.applied.length,
+      conflicts: merged.conflicts,
+      warnings: [
+        ...parsed.warnings,
+        ...merged.conflicts.map(
+          (c) => `${c.factKey}: 신선한 자동 수집값(${c.autoSource})과 달라 반영하지 않았습니다. 웹 폼에서 사유 코드와 함께 덮어쓰세요.`,
+        ),
+      ],
       posture: updatedSnapshot,
       evaluation,
     });
   });
 
   // 5. 읽기 전용 클라우드 커넥터 자동 수집 실행
-  router.post('/posture/connector/cloud', (_req, res) => {
+  router.post('/posture/connector/cloud', authorize(...COMPLIANCE_ROLES), (req, res) => {
     const parsed = runCloudConnectorMock();
     const current = store.getCurrentPosture();
+    const merged = mergeFacts(current.facts, parsed.updates, { actor: actorName(req) });
     const updatedSnapshot = {
       ...current,
       id: `posture-${Date.now()}`,
       updatedAt: new Date().toISOString(),
-      facts: {
-        ...current.facts,
-        ...parsed.updates,
-      },
+      facts: merged.facts,
     };
 
     store.savePostureSnapshot(updatedSnapshot);
     store.addAuditLog(
-      'CLOUD_CONNECTOR',
+      actorName(req),
       'CONNECTOR_SYNC',
       updatedSnapshot.id,
       `클라우드(AWS Read-Only Mock) 설정 ${parsed.mappedCount}개 항목 자동 수집`,
     );
 
-    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', 'CLOUD_CONNECTOR');
+    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', actorName(req));
     res.json({
       mappedCount: parsed.mappedCount,
       posture: updatedSnapshot,
@@ -159,7 +199,7 @@ export function createApiRouter(
   });
 
   // 6. 증적 파일 및 유효기간 메타데이터 등록 + SHA-256 해시 기록 + 즉시 자동 재평가
-  router.post('/posture/evidence', upload.single('file'), (req, res) => {
+  router.post('/posture/evidence', authorize(...WRITE_POSTURE_ROLES), upload.single('file'), (req, res) => {
     const { factKey, documentType, approvedDate, renewalCycleDays, owner, fileName: fallbackFileName } = req.body as Record<
       string,
       string | undefined
@@ -213,26 +253,26 @@ export function createApiRouter(
 
     store.savePostureSnapshot(updatedSnapshot);
     store.addAuditLog(
-      'Compliance Admin',
+      actorName(req),
       'EVIDENCE_UPLOADED',
       factKey,
       `파일=${fileName}, 승인일=${approvedDate}, 주기=${cycleDays}일, SHA256=${sha256.slice(0, 12)}`,
     );
 
-    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', 'Compliance Admin');
+    const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', actorName(req));
     res.json({ evidence: evidenceRecord, posture: updatedSnapshot, evaluation });
   });
 
   // 7. 평가 실행 이력 및 최신 결과 조회
-  router.get('/evaluations', (_req, res) => {
+  router.get('/evaluations', authorize(...ALL_ROLES), (req, res) => {
     const latest = store.getLatestEvaluationRun();
     const history = store.listEvaluationRuns(25);
     res.json({ latest, history });
   });
 
-  router.get('/evaluations/:id', (req, res) => {
+  router.get('/evaluations/:id', authorize(...ALL_ROLES), (req, res) => {
     const run =
-      req.params.id === 'latest' ? store.getLatestEvaluationRun() : store.getEvaluationRunById(req.params.id);
+      req.params.id === 'latest' ? store.getLatestEvaluationRun() : store.getEvaluationRunById(String(req.params.id));
     if (!run) {
       res.status(404).json({ message: '평가 스냅샷을 찾을 수 없습니다.' });
       return;
@@ -241,16 +281,16 @@ export function createApiRouter(
   });
 
   // 8. 즉시 평가 실행
-  router.post('/evaluations/run', (_req, res) => {
-    const run = monitor.executeEvaluation('MANUAL', 'Compliance Admin');
+  router.post('/evaluations/run', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const run = monitor.executeEvaluation('MANUAL', actorName(req));
     res.json(run);
   });
 
   // 9. 멀티포맷 리포트 다운로드 (PDF / Excel / CSV / JSON / Markdown)
-  router.get('/reports/:evalId', async (req, res) => {
+  router.get('/reports/:evalId', authorize(...ALL_ROLES), async (req, res) => {
     const format = String(req.query.format ?? 'pdf').toLowerCase();
     const run =
-      req.params.evalId === 'latest' ? store.getLatestEvaluationRun() : store.getEvaluationRunById(req.params.evalId);
+      req.params.evalId === 'latest' ? store.getLatestEvaluationRun() : store.getEvaluationRunById(String(req.params.evalId));
 
     if (!run) {
       res.status(404).json({ message: '리포트를 생성할 평가 결과가 없습니다.' });
@@ -263,7 +303,7 @@ export function createApiRouter(
     try {
       if (format === 'pdf') {
         const pdfBuffer = await generatePdfReport(run, lawBaselines);
-        store.addAuditLog('Compliance Admin', 'REPORT_EXPORTED', run.id, 'format=PDF');
+        store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=PDF');
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.pdf"`);
         res.send(pdfBuffer);
@@ -272,7 +312,7 @@ export function createApiRouter(
 
       if (format === 'xlsx' || format === 'excel') {
         const xlsxBuffer = await generateExcelReport(run, lawBaselines);
-        store.addAuditLog('Compliance Admin', 'REPORT_EXPORTED', run.id, 'format=XLSX');
+        store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=XLSX');
         res.setHeader(
           'Content-Type',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -284,7 +324,7 @@ export function createApiRouter(
 
       if (format === 'csv') {
         const csv = generateCsvReport(run);
-        store.addAuditLog('Compliance Admin', 'REPORT_EXPORTED', run.id, 'format=CSV');
+        store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=CSV');
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.csv"`);
         res.send(csv);
@@ -293,7 +333,7 @@ export function createApiRouter(
 
       if (format === 'md' || format === 'markdown') {
         const md = generateMarkdownReport(run, lawBaselines);
-        store.addAuditLog('Compliance Admin', 'REPORT_EXPORTED', run.id, 'format=MARKDOWN');
+        store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=MARKDOWN');
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.md"`);
         res.send(md);
@@ -302,7 +342,7 @@ export function createApiRouter(
 
       if (format === 'json') {
         const json = generateJsonReport(run, lawBaselines);
-        store.addAuditLog('Compliance Admin', 'REPORT_EXPORTED', run.id, 'format=JSON');
+        store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=JSON');
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.json"`);
         res.send(json);
@@ -316,7 +356,7 @@ export function createApiRouter(
   });
 
   // 10. 법령 기준, 활성 규칙, HITL 승인 대기 초안 조회
-  router.get('/laws', (_req, res) => {
+  router.get('/laws', authorize(...ALL_ROLES), (req, res) => {
     res.json({
       rulesetVersion: store.getMeta('ruleset_version', '2026.1.0'),
       lawBaselineVersion: store.getMeta('law_baseline_version', '2026-Q4-BASELINE'),
@@ -327,8 +367,8 @@ export function createApiRouter(
   });
 
   // 10-1. 로컬 Markdown 법령 원문 조회
-  router.get('/laws/:lawId/markdown', (req, res) => {
-    const doc = readLawMarkdownContent(req.params.lawId);
+  router.get('/laws/:lawId/markdown', authorize(...ALL_ROLES), (req, res) => {
+    const doc = readLawMarkdownContent(String(req.params.lawId));
     if (!doc) {
       res.status(404).json({ message: '로컬 법령 Markdown 파일을 찾을 수 없습니다.' });
       return;
@@ -337,7 +377,7 @@ export function createApiRouter(
   });
 
   // 11. 법령 동기화 및 개정 감지(Diff) → 규칙 초안 생성
-  router.post('/laws/sync', async (req, res) => {
+  router.post('/laws/sync', authorize(...COMPLIANCE_ROLES), async (req, res) => {
     const simulate = req.query.simulate === 'true' || req.body?.simulate === true;
     const result = await syncLawsAndProposeDraft({
       existingBaselines: store.getLawBaselines(),
@@ -364,8 +404,8 @@ export function createApiRouter(
   });
 
   // 12. HITL 승인 전 영향도 시뮬레이션 (Dry-Run)
-  router.post('/laws/proposals/:id/dry-run', (req, res) => {
-    const proposal = store.getProposalById(req.params.id);
+  router.post('/laws/proposals/:id/dry-run', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const proposal = store.getProposalById(String(req.params.id));
     if (!proposal) {
       res.status(404).json({ message: '규칙 초안을 찾을 수 없습니다.' });
       return;
@@ -401,8 +441,8 @@ export function createApiRouter(
   });
 
   // 13. HITL 규칙 초안 승인 → ACTIVE 반영 → 자동 재평가
-  router.post('/laws/proposals/:id/approve', (req, res) => {
-    const proposal = store.getProposalById(req.params.id);
+  router.post('/laws/proposals/:id/approve', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const proposal = store.getProposalById(String(req.params.id));
     if (!proposal || proposal.status !== 'PENDING') {
       res.status(404).json({ message: '승인 대기 중인 규칙 초안을 찾을 수 없습니다.' });
       return;
@@ -419,7 +459,7 @@ export function createApiRouter(
     const updatedProposal = {
       ...proposal,
       status: 'APPROVED' as const,
-      reviewedBy: 'Compliance Admin',
+      reviewedBy: actorName(req),
       reviewedAt: now,
       reviewNote: typeof req.body?.note === 'string' ? req.body.note : '관리자 검토 후 승인 반영',
     };
@@ -428,19 +468,19 @@ export function createApiRouter(
     const newRulesetVer = `2026.${Date.now().toString().slice(-4)}`;
     store.setMeta('ruleset_version', newRulesetVer);
     store.addAuditLog(
-      'Compliance Admin',
+      actorName(req),
       'RULE_PROPOSAL_APPROVED',
       activatedRule.ruleId,
       `초안 ${proposal.id} 승인 및 규칙셋 ${newRulesetVer} 활성화`,
     );
 
-    const evaluation = monitor.executeEvaluation('RULE_APPROVED', 'Compliance Admin');
+    const evaluation = monitor.executeEvaluation('RULE_APPROVED', actorName(req));
     res.json({ proposal: updatedProposal, rule: activatedRule, evaluation });
   });
 
   // 14. HITL 규칙 초안 반려
-  router.post('/laws/proposals/:id/reject', (req, res) => {
-    const proposal = store.getProposalById(req.params.id);
+  router.post('/laws/proposals/:id/reject', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const proposal = store.getProposalById(String(req.params.id));
     if (!proposal || proposal.status !== 'PENDING') {
       res.status(404).json({ message: '승인 대기 중인 규칙 초안을 찾을 수 없습니다.' });
       return;
@@ -449,34 +489,34 @@ export function createApiRouter(
     const updatedProposal = {
       ...proposal,
       status: 'REJECTED' as const,
-      reviewedBy: 'Compliance Admin',
+      reviewedBy: actorName(req),
       reviewedAt: new Date().toISOString(),
       reviewNote: typeof req.body?.note === 'string' && req.body.note.trim() ? req.body.note.trim() : '관리자 반려',
     };
     store.saveProposal(updatedProposal);
-    store.addAuditLog('Compliance Admin', 'RULE_PROPOSAL_REJECTED', proposal.id, updatedProposal.reviewNote);
+    store.addAuditLog(actorName(req), 'RULE_PROPOSAL_REJECTED', proposal.id, updatedProposal.reviewNote);
 
     res.json({ proposal: updatedProposal });
   });
 
   // 15. 상시 분석 스케줄러 조회 및 설정
-  router.get('/scheduler', (_req, res) => {
+  router.get('/scheduler', authorize(...ALL_ROLES), (req, res) => {
     res.json(monitor.getStatus());
   });
 
-  router.patch('/scheduler', (req, res) => {
+  router.patch('/scheduler', authorize('SYSTEM_ADMIN'), (req, res) => {
     const { enabled, intervalSeconds } = req.body as { enabled?: boolean; intervalSeconds?: number };
-    const status = monitor.configure({ enabled, intervalSeconds });
+    const status = monitor.configure({ enabled, intervalSeconds }, actorName(req));
     res.json(status);
   });
 
   // 16. 감사 로그 조회
-  router.get('/audit-logs', (_req, res) => {
+  router.get('/audit-logs', authorize(...AUDIT_READ_ROLES), (req, res) => {
     res.json({ logs: store.getAuditLogs(100) });
   });
 
   // 16-1. 분산 에이전트 현황, 보수적 집계 결과, 최근 Protobuf 수신 로그 조회
-  router.get('/agents', (_req, res) => {
+  router.get('/agents', authorize(...ALL_ROLES), (req, res) => {
     agentManager?.markStaleAgentsOffline();
     const agents = store.listAgents().map(({ sessionToken: _hidden, ...safe }) => safe);
     const aggregatedFacts = agentManager ? agentManager.getAggregatedFacts() : [];
@@ -491,13 +531,13 @@ export function createApiRouter(
   });
 
   // 16-2. 특정 에이전트에 원격 즉시 수집 명령(COLLECT_NOW) 하달
-  router.post('/agents/:agentId/collect-now', (req, res) => {
+  router.post('/agents/:agentId/collect-now', authorize(...COMPLIANCE_ROLES), (req, res) => {
     if (!agentManager) {
       res.status(503).json({ message: 'Agent Manager가 초기화되지 않았습니다.' });
       return;
     }
     try {
-      const cmd = agentManager.queueCollectNow(req.params.agentId, 'Compliance Admin');
+      const cmd = agentManager.queueCollectNow(String(req.params.agentId), actorName(req));
       res.json({ command: cmd });
     } catch (err) {
       res.status(404).json({ message: (err as Error).message });
@@ -505,12 +545,12 @@ export function createApiRouter(
   });
 
   // 17. 샘플 설정 파일 조회 (원클릭 테스트용)
-  router.get('/samples/:name', (req, res) => {
+  router.get('/samples/:name', authorize(...ALL_ROLES), (req, res) => {
     const allowed: Record<string, string> = {
       'aws-json': 'aws-infra-sample.json',
       'infra-yaml': 'infra-config-sample.yaml',
     };
-    const fileName = allowed[req.params.name];
+    const fileName = allowed[String(req.params.name)];
     if (!fileName) {
       res.status(404).json({ message: '샘플을 찾을 수 없습니다.' });
       return;

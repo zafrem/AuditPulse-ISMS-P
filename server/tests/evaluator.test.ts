@@ -10,7 +10,9 @@ import { AgentManagerCore } from '../src/agentManager.js';
 import { PROTO_PATH } from '../src/paths.js';
 import { createInitialPostureSnapshot, validatePosturePatch } from '../src/engine/schema.js';
 import { INITIAL_RULES } from '../src/engine/rules.js';
-import { runDeterministicEvaluation } from '../src/engine/evaluator.js';
+import { evaluateRule, runDeterministicEvaluation } from '../src/engine/evaluator.js';
+import { mergeFacts } from '../src/engine/merge.js';
+import { aggregateAgentFacts } from '../src/engine/aggregator.js';
 import { parseStructuredConfig, runCloudConnectorMock } from '../src/engine/configParser.js';
 import { INITIAL_LAW_BASELINES, loadLocalMarkdownLaws, readLawMarkdownContent, syncLawsAndProposeDraft } from '../src/engine/lawSync.js';
 import { generatePdfReport } from '../src/reports/pdf.js';
@@ -450,4 +452,225 @@ test('Agent Manager + 3개 분산 에이전트 Protobuf 보고, SQLite 저장 �
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('보안: 에이전트 토큰 누락·불일치·만료 거부 및 기본 등록 토큰 운영 금지', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auditpulse-authn-'));
+  try {
+    const store = new AuditPulseStore(tmpDir);
+    const monitor = new ContinuousMonitor(store, 300);
+    const manager = new AgentManagerCore(store, monitor, 'test-secret-token');
+    const reg = manager.handleRegisterAgent({
+      enrollment_token: 'test-secret-token',
+      host_identifier: 'authn-host',
+      display_name: 'Authn Host',
+      agent_type: 'AGENT_TYPE_HOST_LINUX',
+      network_zone: 'NETWORK_ZONE_INTERNAL_APP',
+      agent_version: '0.1.0',
+      os_name: 'linux',
+      os_version: '6.8',
+      capabilities: [],
+      labels: {},
+    });
+    const report = {
+      report_id: 'rep-authn-001',
+      agent_id: reg.agent_id,
+      policy_version: 'policy-2026.1',
+      reported_at: new Date().toISOString(),
+      command_id: '',
+      observations: [],
+    };
+
+    // 토큰 없이 호출 → 거부 (과거에는 통과하던 우회 경로)
+    assert.throws(() => manager.handleReportFacts(report), /토큰/);
+    assert.throws(() => manager.handleReportFacts(report, 'wrong-token'), /토큰/);
+    assert.doesNotThrow(() => manager.handleReportFacts(report, reg.agent_session_token));
+
+    // 만료된 토큰 거부
+    const agent = store.getAgentById(reg.agent_id)!;
+    store.upsertAgent({ ...agent, tokenExpiresAt: new Date(Date.now() - 1000).toISOString() });
+    assert.throws(() => manager.handleGetCollectionPolicy(reg.agent_id, reg.agent_session_token), /만료/);
+
+    // 만료 정보가 없는 구형 레코드도 거부
+    store.upsertAgent({ ...agent, tokenExpiresAt: undefined });
+    assert.throws(() => manager.handleGetCollectionPolicy(reg.agent_id, reg.agent_session_token), /만료/);
+
+    // 운영 환경에서 기본 등록 토큰 금지
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assert.throws(() => new AgentManagerCore(store, monitor, 'auditpulse-dev-token'), /AGENT_ENROLLMENT_TOKEN/);
+      assert.doesNotThrow(() => new AgentManagerCore(store, monitor, 'a-long-random-enrollment-token'));
+    } finally {
+      if (prev === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prev;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('보안: REST API 토큰 인증·역할 기반 권한(RBAC) 및 실제 행위자 감사 로그', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auditpulse-rest-'));
+  const prevTokens = process.env.AUDITPULSE_API_TOKENS;
+  process.env.AUDITPULSE_API_TOKENS =
+    'alice:COMPLIANCE_ADMIN:alice-token-0123456789,bob:AUDITOR:bob-token-0123456789abc';
+  const { createApp } = await import('../src/index.js');
+  const { app, store, monitor } = createApp(tmpDir);
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = (url: string, init: RequestInit = {}, token?: string) =>
+      fetch(`${base}${url}`, {
+        ...init,
+        headers: { ...(init.headers ?? {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      });
+
+    assert.equal((await call('/health')).status, 200); // 헬스체크는 공개
+    assert.equal((await call('/api/v1/posture')).status, 401);
+    assert.equal((await call('/api/v1/posture', {}, 'nope-nope-nope-nope')).status, 401);
+    assert.equal((await call('/api/v1/posture', {}, 'bob-token-0123456789abc')).status, 200);
+
+    // AUDITOR는 변경성 API 불가, 감사 로그는 열람 가능
+    assert.equal((await call('/api/v1/evaluations/run', { method: 'POST' }, 'bob-token-0123456789abc')).status, 403);
+    assert.equal((await call('/api/v1/audit-logs', {}, 'bob-token-0123456789abc')).status, 200);
+
+    // COMPLIANCE_ADMIN은 평가 실행 가능, 감사 로그에는 실제 사용자명이 남음
+    assert.equal((await call('/api/v1/evaluations/run', { method: 'POST' }, 'alice-token-0123456789')).status, 200);
+    assert.ok(store.getAuditLogs(20).some((l) => l.actor === 'alice' && l.action === 'EVALUATION_EXECUTED'));
+    // 스케줄러 설정은 SYSTEM_ADMIN 전용
+    assert.equal(
+      (await call('/api/v1/scheduler', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 'alice-token-0123456789')).status,
+      403,
+    );
+    monitor.configure({ enabled: false });
+  } finally {
+    server.close();
+    if (prevTokens === undefined) delete process.env.AUDITPULSE_API_TOKENS;
+    else process.env.AUDITPULSE_API_TOKENS = prevTokens;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+const ruleById = (id: string) => INITIAL_RULES.find((r) => r.ruleId === id)!;
+
+test('UNKNOWN: 적용 여부·충족 여부를 알 수 없으면 N/A·FAIL이 아닌 UNKNOWN으로 분리하고 준수율 분모에 포함', () => {
+  const ref = new Date();
+  const posture = createInitialPostureSnapshot();
+
+  // 적용 여부 판단에 필요한 프로필 값이 모두 미입력 → 004A/004B가 N/A로 빠지면 안 됨
+  posture.facts['company.personal_info_records_count'].value = null;
+  posture.facts['company.processes_unique_id'].value = null;
+  posture.facts['company.processes_sensitive_info'].value = null;
+  assert.equal(evaluateRule(ruleById('RULE-TECH-004A'), posture, ref).status, 'UNKNOWN');
+  assert.equal(evaluateRule(ruleById('RULE-TECH-004B'), posture, ref).status, 'UNKNOWN');
+
+  // 일부만 확정돼도 결과가 갈릴 수 있으면 UNKNOWN, 확정되면 정상 분기
+  posture.facts['company.processes_unique_id'].value = true;
+  // 고유식별정보 처리(true)로 004A 적용이 확정되면 접속기록 보관기간 값에 따라 PASS/FAIL로 확정된다.
+  posture.facts['tech.access_log_retention_days'].value = 730;
+  assert.equal(evaluateRule(ruleById('RULE-TECH-004A'), posture, ref).status, 'PASS');
+  posture.facts['tech.access_log_retention_days'].value = 365;
+  assert.equal(evaluateRule(ruleById('RULE-TECH-004A'), posture, ref).status, 'FAIL');
+  assert.equal(evaluateRule(ruleById('RULE-TECH-004B'), posture, ref).status, 'N/A');
+
+  // 평가 대상 값 미입력 → UNKNOWN (확정 FAIL 아님), 요약에서 별도 집계
+  posture.facts['tech.admin_mfa_enabled'].value = null;
+  const item = evaluateRule(ruleById('RULE-TECH-001'), posture, ref);
+  assert.equal(item.status, 'UNKNOWN');
+  assert.ok(item.dataQuality?.some((q) => q.factKey === 'tech.admin_mfa_enabled' && q.issue === 'MISSING'));
+
+  // 한 항목이라도 확정 불충족이면 UNKNOWN이 아니라 FAIL
+  posture.facts['tech.password_min_length'].value = 4;
+  posture.facts['tech.password_complexity_types'].value = null;
+  assert.equal(evaluateRule(ruleById('RULE-TECH-002'), posture, ref).status, 'FAIL');
+
+  const run = runDeterministicEvaluation({
+    posture,
+    rules: INITIAL_RULES,
+    trigger: 'MANUAL',
+    rulesetVersion: 't',
+    lawBaselineVersion: 't',
+    previousComplianceRate: null,
+    referenceDate: ref,
+  });
+  assert.ok(run.summary.unknownCount >= 1);
+  assert.equal(run.summary.unknownCount, run.results.filter((r) => r.status === 'UNKNOWN').length);
+  // UNKNOWN은 적용 대상(분모)에 포함되어 준수율을 올리지 않는다.
+  assert.equal(run.summary.applicableRules, run.summary.totalRules - run.summary.naCount);
+});
+
+test('신선도: 오래된 자동 수집값은 판정에서 제외(UNKNOWN), 수동 입력은 1년까지 유효', () => {
+  const ref = new Date('2026-12-11T00:00:00Z');
+  const posture = createInitialPostureSnapshot();
+  const threeDaysAgo = new Date(ref.getTime() - 3 * 86400000).toISOString();
+
+  posture.facts['tech.admin_mfa_enabled'] = { value: true, source: 'AGENT_GRPC', collectedAt: threeDaysAgo };
+  const stale = evaluateRule(ruleById('RULE-TECH-001'), posture, ref);
+  assert.equal(stale.status, 'UNKNOWN');
+  assert.ok(stale.dataQuality?.some((q) => q.issue === 'STALE'));
+
+  posture.facts['tech.admin_mfa_enabled'] = { value: true, source: 'AGENT_GRPC', collectedAt: ref.toISOString() };
+  assert.equal(evaluateRule(ruleById('RULE-TECH-001'), posture, ref).status, 'PASS');
+
+  posture.facts['tech.admin_mfa_enabled'] = { value: true, source: 'WEB_FORM', collectedAt: threeDaysAgo };
+  assert.equal(evaluateRule(ruleById('RULE-TECH-001'), posture, ref).status, 'PASS');
+
+  // 기본값(DEFAULT) 사용은 품질 이슈로 표기
+  posture.facts['tech.admin_mfa_enabled'] = { value: true, source: 'DEFAULT', collectedAt: threeDaysAgo };
+  const def = evaluateRule(ruleById('RULE-TECH-001'), posture, ref);
+  assert.equal(def.status, 'PASS');
+  assert.ok(def.dataQuality?.some((q) => q.issue === 'DEFAULT_VALUE'));
+
+  // 에이전트 집계에서도 오래된 관측값(오프라인 에이전트)은 제외
+  const obs = (id: string, at: string, value: boolean) => ({
+    agentId: id, displayName: id, hostIdentifier: id, networkZone: 'Z', factKey: 'tech.admin_mfa_enabled',
+    collectorName: 'c', targetResource: 't', collectedAt: at, evidenceSha256: '', value,
+  });
+  const agg = aggregateAgentFacts([obs('dead', threeDaysAgo, false), obs('live', ref.toISOString(), true)], ref);
+  assert.equal(agg.factUpdates['tech.admin_mfa_enabled'].value, true);
+  assert.equal(agg.summaries[0].contributingCount, 1);
+});
+
+test('출처 우선순위: 자동 수집값은 사유 코드 없이 수동 덮어쓰기 불가, 오버라이드는 기록·만료', () => {
+  const now = new Date('2026-12-11T00:00:00Z');
+  const auto = { value: false, source: 'AGENT_GRPC' as const, collectedAt: now.toISOString() };
+  const current = { 'tech.admin_mfa_enabled': auto, 'tech.tls_min_version': { value: 'TLS_1_2', source: 'DEFAULT' as const, collectedAt: now.toISOString() } };
+  const manual = (value: boolean | string) => ({ value, source: 'WEB_FORM' as const, collectedAt: now.toISOString() });
+
+  // 1) 사유 없이 → 충돌
+  const c = mergeFacts(current, { 'tech.admin_mfa_enabled': manual(true) }, { actor: 'alice', now });
+  assert.equal(c.conflicts.length, 1);
+  assert.equal(c.facts['tech.admin_mfa_enabled'].value, false);
+
+  // 2) 같은 값이면 충돌 아님(폼이 전체 필드를 재전송해도 안전)
+  const same = mergeFacts(current, { 'tech.admin_mfa_enabled': manual(false) }, { actor: 'alice', now });
+  assert.equal(same.conflicts.length, 0);
+  assert.equal(same.facts['tech.admin_mfa_enabled'].source, 'AGENT_GRPC');
+
+  // 3) 사유 코드와 함께 → 오버라이드 기록
+  const o = mergeFacts(current, { 'tech.admin_mfa_enabled': manual(true) }, {
+    actor: 'alice', now, overrides: { 'tech.admin_mfa_enabled': 'COMPENSATING_CONTROL_VERIFIED' },
+  });
+  const ov = o.facts['tech.admin_mfa_enabled'];
+  assert.equal(ov.value, true);
+  assert.equal(ov.override?.reasonCode, 'COMPENSATING_CONTROL_VERIFIED');
+  assert.equal(ov.override?.actor, 'alice');
+  assert.equal(ov.override?.previous.value, false);
+
+  // 4) 오버라이드 유효 중 자동 수집값은 보류(latestAuto 기록만)
+  const held = mergeFacts(o.facts, { 'tech.admin_mfa_enabled': auto }, { actor: 'AGENT', now });
+  assert.equal(held.facts['tech.admin_mfa_enabled'].value, true);
+  assert.equal(held.heldByOverride.length, 1);
+  assert.equal(held.facts['tech.admin_mfa_enabled'].override?.latestAuto?.value, false);
+
+  // 5) 만료 후에는 자동 수집값이 다시 우선
+  const later = new Date(now.getTime() + 31 * 86400000);
+  const expired = mergeFacts(o.facts, { 'tech.admin_mfa_enabled': { ...auto, collectedAt: later.toISOString() } }, { actor: 'AGENT', now: later });
+  assert.equal(expired.facts['tech.admin_mfa_enabled'].value, false);
+  assert.equal(expired.facts['tech.admin_mfa_enabled'].override, undefined);
+
+  // 6) 기본값은 동일 값이라도 사람이 입력하면 실제 입력으로 승격
+  const confirmed = mergeFacts(current, { 'tech.tls_min_version': manual('TLS_1_2') }, { actor: 'alice', now });
+  assert.equal(confirmed.facts['tech.tls_min_version'].source, 'WEB_FORM');
 });

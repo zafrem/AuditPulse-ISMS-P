@@ -6,6 +6,7 @@ import { AuditPulseStore } from './db.js';
 import { ContinuousMonitor } from './scheduler.js';
 import { AgentManagerCore } from './agentManager.js';
 import { createApiRouter } from './routes.js';
+import { assertAuthConfigured, authenticate, parseApiTokens } from './auth.js';
 import { CLIENT_DIST_DIR } from './paths.js';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -13,6 +14,8 @@ const GRPC_PORT = Number(process.env.GRPC_PORT ?? 50051);
 const INTERVAL_SECONDS = Number(process.env.CONTINUOUS_INTERVAL_SECONDS ?? 300);
 
 export function createApp(dataDir?: string) {
+  const authConfig = parseApiTokens(process.env.AUDITPULSE_API_TOKENS);
+  assertAuthConfigured(authConfig);
   const store = new AuditPulseStore(dataDir);
   const monitor = new ContinuousMonitor(store, INTERVAL_SECONDS);
   const agentManager = new AgentManagerCore(store, monitor);
@@ -25,7 +28,12 @@ export function createApp(dataDir?: string) {
   offlineChecker.unref?.();
 
   const app = express();
-  app.use(cors());
+  // CORS_ORIGINS(쉼표 구분)로 허용 오리진을 제한한다. 미설정 시 로컬 개발 오리진만 허용.
+  const allowedOrigins = (process.env.CORS_ORIGINS ?? 'http://localhost:5173,http://localhost:4000')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  app.use(cors({ origin: allowedOrigins }));
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/health', (_req, res) => {
@@ -36,7 +44,7 @@ export function createApp(dataDir?: string) {
     });
   });
 
-  app.use('/api/v1', createApiRouter(store, monitor, agentManager));
+  app.use('/api/v1', authenticate(authConfig), createApiRouter(store, monitor, agentManager));
 
   // 빌드된 React 대시보드 정적 서빙 (프로덕션/단독 실행 지원)
   if (fs.existsSync(CLIENT_DIST_DIR)) {

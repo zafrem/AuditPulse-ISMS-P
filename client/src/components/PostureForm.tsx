@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CloudDownload, FileCode, Save, Upload } from 'lucide-react';
-import { api } from '../api';
-import type { FactFieldDefinition, PostureSnapshot } from '../types';
+import { api, FactConflictError } from '../api';
+import { OVERRIDE_REASON_LABELS } from '../types';
+import type { FactConflict, FactFieldDefinition, OverrideReasonCode, PostureSnapshot } from '../types';
 
 interface PostureFormProps {
   schema: FactFieldDefinition[];
@@ -18,6 +19,8 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<FactConflict[]>([]);
+  const [reasons, setReasons] = useState<Record<string, OverrideReasonCode | ''>>({});
 
   // 증적 등록 모달 상태
   const [evidenceTarget, setEvidenceTarget] = useState<FactFieldDefinition | null>(null);
@@ -57,10 +60,17 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
     setError(null);
     setMessage(null);
     try {
-      await api.updatePosture(companyName, values);
+      const overrides: Record<string, OverrideReasonCode> = {};
+      for (const [k, v] of Object.entries(reasons)) if (v) overrides[k] = v;
+      await api.updatePosture(companyName, values, overrides);
+      setConflicts([]);
+      setReasons({});
       await onChanged();
       setMessage('정형 현황이 저장되었고 결정론적 규칙 엔진으로 즉시 재평가가 완료되었습니다.');
     } catch (err) {
+      if (err instanceof FactConflictError) {
+        setConflicts(err.conflicts);
+      }
       setError((err as Error).message);
     } finally {
       setBusy(false);
@@ -180,6 +190,49 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
 
       {message && <div className="alert alert-success">{message}</div>}
       {error && <div className="alert alert-error">{error}</div>}
+      {conflicts.length > 0 && (
+        <div className="card">
+          <h3 className="card-title">자동 수집값과 다른 입력 ({conflicts.length}건)</h3>
+          <p className="text-sm">
+            에이전트/커넥터가 최근 수집한 값이 우선합니다. 수동 값으로 덮어쓰려면 항목마다 사유를 선택한 뒤 다시 저장하세요.
+            (오버라이드는 30일간 유지되며 감사 로그에 기록됩니다.) 충돌 항목이 하나라도 남아 있으면 저장되지 않으므로, 모든
+            항목에 사유를 선택하거나 아래 버튼으로 자동 수집값을 유지하세요.
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            onClick={() => {
+              setValues((prev) => {
+                const next = { ...prev };
+                for (const c of conflicts) next[c.factKey] = c.autoValue;
+                return next;
+              });
+              setConflicts([]);
+              setReasons({});
+              setError(null);
+            }}
+          >
+            모두 자동 수집값 유지
+          </button>
+          {conflicts.map((c) => (
+            <div key={c.factKey} className="form-row">
+              <code>{c.factKey}</code> 자동 수집 <strong>{JSON.stringify(c.autoValue)}</strong> ({c.autoSource}) → 입력{' '}
+              <strong>{JSON.stringify(c.manualValue)}</strong>{' '}
+              <select
+                value={reasons[c.factKey] ?? ''}
+                onChange={(e) => setReasons({ ...reasons, [c.factKey]: e.target.value as OverrideReasonCode | '' })}
+              >
+                <option value="">(사유 선택 - 미선택 시 자동 수집값 유지)</option>
+                {(Object.keys(OVERRIDE_REASON_LABELS) as OverrideReasonCode[]).map((code) => (
+                  <option key={code} value={code}>
+                    {OVERRIDE_REASON_LABELS[code]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* 기업명 및 카테고리 탭 */}
       <div className="card">

@@ -33,6 +33,7 @@ export function generateMarkdownReport(evaluation: EvaluationRun, lawBaselines: 
   lines.push(`| 충족 (PASS) | ${summary.passCount}건 |`);
   lines.push(`| 만료 임박 (WARN) | ${summary.warnCount}건 |`);
   lines.push(`| 부분충족 (PARTIAL) | ${summary.partialCount}건 |`);
+  lines.push(`| 판정 불가 (UNKNOWN, 입력·수집 필요) | ${summary.unknownCount ?? 0}건 |`);
   lines.push(`| 미충족 (FAIL) | ${summary.failCount}건 (Critical ${summary.criticalFailCount}, High ${summary.highFailCount}) |`);
   lines.push('');
   lines.push(`## 2. 영역별 준수 현황`);
@@ -46,10 +47,10 @@ export function generateMarkdownReport(evaluation: EvaluationRun, lawBaselines: 
   }
 
   const gaps = evaluation.results.filter(
-    (r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN',
+    (r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN' || r.status === 'UNKNOWN',
   );
   lines.push('');
-  lines.push(`## 3. 미충족 및 만료임박 항목 상세 (${gaps.length}건)`);
+  lines.push(`## 3. 미충족·만료임박·판정불가 항목 상세 (${gaps.length}건)`);
   lines.push('');
   if (gaps.length === 0) {
     lines.push(`현재 적용 대상 모든 항목이 충족 상태입니다.`);

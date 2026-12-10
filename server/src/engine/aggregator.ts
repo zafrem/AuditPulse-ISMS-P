@@ -4,6 +4,7 @@ import type {
   AggregationMode,
   FactEntry,
 } from '../types.js';
+import { FACT_MAX_AGE_MS } from './freshness.js';
 
 // 숫자형 중 "클수록 취약(최대 허용 기준)"인 항목 목록
 const MAX_IS_WORST_KEYS = new Set<string>([
@@ -41,10 +42,22 @@ export function resolveAggregationMode(
 /**
  * 다중 에이전트 수집 팩트의 결정론적 보수적 집계 (Worst-Case / Weakest-Link Aggregation)
  */
-export function aggregateAgentFacts(observations: AgentFactObservationRecord[]): {
+export function aggregateAgentFacts(
+  observations: AgentFactObservationRecord[],
+  now: Date = new Date(),
+): {
   factUpdates: Record<string, FactEntry>;
   summaries: AggregatedFactSummary[];
 } {
+  // 오래된 관측값(죽은/오프라인 에이전트의 마지막 보고)은 집계에서 제외한다.
+  const maxAge = FACT_MAX_AGE_MS.AGENT_GRPC;
+  if (maxAge !== null) {
+    observations = observations.filter((o) => {
+      const t = Date.parse(o.collectedAt);
+      return !Number.isNaN(t) && now.getTime() - t <= maxAge;
+    });
+  }
+
   const byFact = new Map<string, AgentFactObservationRecord[]>();
   for (const obs of observations) {
     const list = byFact.get(obs.factKey) ?? [];

@@ -25,6 +25,7 @@ const STATUS_LABEL: Record<RuleEvaluationItem['status'], string> = {
   PARTIAL: '부분충족 (PARTIAL)',
   FAIL: '미충족 (FAIL)',
   'N/A': '해당없음 (N/A)',
+  UNKNOWN: '판정 불가 (UNKNOWN)',
 };
 
 const STATUS_COLOR: Record<RuleEvaluationItem['status'], string> = {
@@ -33,6 +34,7 @@ const STATUS_COLOR: Record<RuleEvaluationItem['status'], string> = {
   PARTIAL: '#c2410c',
   FAIL: '#b91c1c',
   'N/A': '#64748b',
+  UNKNOWN: '#4338ca',
 };
 
 export async function generatePdfReport(
@@ -87,12 +89,13 @@ export async function generatePdfReport(
     doc.moveTo(44, 132).lineTo(doc.page.width - 44, 132).strokeColor('#cbd5e1').stroke();
 
     const kpiY = 144;
-    const cardW = (doc.page.width - 88 - 24) / 4;
+    const cardW = (doc.page.width - 88 - 32) / 5;
     const cards = [
       { label: '종합 준수율', value: `${summary.complianceRate}%`, color: summary.complianceRate >= 85 ? '#0f766e' : '#b91c1c' },
       { label: '적용 항목 (N/A 제외)', value: `${summary.applicableRules} / ${summary.totalRules}`, color: '#1e293b' },
       { label: '미충족 (FAIL/PARTIAL)', value: `${summary.failCount + summary.partialCount}건`, color: '#b91c1c' },
       { label: '만료 임박 (WARN)', value: `${summary.warnCount}건`, color: '#b45309' },
+      { label: '판정 불가 (입력 필요)', value: `${summary.unknownCount ?? 0}건`, color: '#4338ca' },
     ];
 
     cards.forEach((card, i) => {
@@ -137,7 +140,7 @@ export async function generatePdfReport(
     y += 10;
 
     const actionItems = evaluation.results.filter(
-      (r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN',
+      (r) => r.status === 'FAIL' || r.status === 'PARTIAL' || r.status === 'WARN' || r.status === 'UNKNOWN',
     );
 
     if (actionItems.length === 0) {

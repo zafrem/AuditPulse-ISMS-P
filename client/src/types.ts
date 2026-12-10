@@ -26,10 +26,37 @@ export interface FactFieldDefinition {
   visibleWhen?: Array<{ fact: string; op: string; value: unknown }>;
 }
 
+export type OverrideReasonCode =
+  | 'COLLECTOR_MISCONFIGURED'
+  | 'OUT_OF_SCOPE_SYSTEM'
+  | 'COMPENSATING_CONTROL_VERIFIED'
+  | 'MANUAL_VERIFICATION_COMPLETED';
+
+export const OVERRIDE_REASON_LABELS: Record<OverrideReasonCode, string> = {
+  COLLECTOR_MISCONFIGURED: '수집기 설정 오류로 자동 수집값이 부정확함',
+  OUT_OF_SCOPE_SYSTEM: '점검 범위 밖(대상 제외) 시스템의 값임',
+  COMPENSATING_CONTROL_VERIFIED: '보완 통제로 위험이 해소됨을 확인함',
+  MANUAL_VERIFICATION_COMPLETED: '담당자가 직접 현황을 재확인함',
+};
+
+export interface FactConflict {
+  factKey: string;
+  autoSource: string;
+  autoValue: boolean | string | number | string[] | null;
+  autoCollectedAt: string;
+  manualValue: boolean | string | number | string[] | null;
+}
+
 export interface FactEntry {
   value: boolean | string | number | string[] | null;
   source: InputSource;
   collectedAt: string;
+  override?: {
+    reasonCode: OverrideReasonCode;
+    actor: string;
+    overriddenAt: string;
+    expiresAt: string;
+  };
 }
 
 export interface EvidenceRecord {
@@ -53,7 +80,7 @@ export interface PostureSnapshot {
   evidences: Record<string, EvidenceRecord>;
 }
 
-export type EvaluationStatus = 'PASS' | 'WARN' | 'PARTIAL' | 'FAIL' | 'N/A';
+export type EvaluationStatus = 'PASS' | 'WARN' | 'PARTIAL' | 'FAIL' | 'N/A' | 'UNKNOWN';
 
 export interface LawReference {
   lawId: string;
@@ -74,6 +101,7 @@ export interface RuleEvaluationItem {
   status: EvaluationStatus;
   reason: string;
   observedFacts: Record<string, { value: unknown; source: InputSource }>;
+  dataQuality?: Array<{ factKey: string; issue: 'MISSING' | 'STALE' | 'DEFAULT_VALUE' | 'MANUAL_OVERRIDE'; detail: string }>;
   evidenceStatus?: {
     attached: boolean;
     fileName?: string;
@@ -102,6 +130,7 @@ export interface EvaluationRun {
     partialCount: number;
     failCount: number;
     naCount: number;
+    unknownCount?: number;
     complianceRate: number;
     previousComplianceRate: number | null;
     deltaRate: number | null;
@@ -116,6 +145,7 @@ export interface EvaluationRun {
       partial: number;
       fail: number;
       na: number;
+      unknown?: number;
       complianceRate: number;
     }>;
   };

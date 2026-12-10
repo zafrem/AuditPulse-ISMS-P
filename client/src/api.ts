@@ -4,26 +4,83 @@ import type {
   EvaluationHistoryItem,
   EvaluationRule,
   EvaluationRun,
+  FactConflict,
   FactFieldDefinition,
   LawBaseline,
+  OverrideReasonCode,
   PostureSnapshot,
   RuleDraftProposal,
   SchedulerStatus,
 } from './types';
 
+const TOKEN_KEY = 'auditpulse_api_token';
+
+function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** API 토큰이 없거나 거부(401)되면 한 번 입력받아 저장한 뒤 재시도한다. */
+async function authedFetch(url: string, init?: RequestInit, retry = true): Promise<Response> {
+  const token = getToken();
+  const headers = new Headers(init?.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401 && retry) {
+    const input = window.prompt('API 토큰을 입력하세요 (관리자에게 발급받은 값)');
+    if (input && input.trim()) {
+      try {
+        localStorage.setItem(TOKEN_KEY, input.trim());
+      } catch {
+        // 저장 불가 환경에서는 이번 요청에만 사용
+      }
+      return authedFetch(url, init, false);
+    }
+  }
+  return res;
+}
+
+export function clearApiToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** 자동 수집값과 다른 수동 입력이 사유 코드 없이 제출되었을 때(409) */
+export class FactConflictError extends Error {
+  constructor(
+    message: string,
+    public readonly conflicts: FactConflict[],
+  ) {
+    super(message);
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await authedFetch(url, init);
   if (!res.ok) {
     let msg = `요청 실패 (${res.status})`;
     try {
-      const data = (await res.json()) as { message?: string; errors?: Array<{ key: string; message: string }> };
+      const data = (await res.json()) as {
+        message?: string;
+        errors?: Array<{ key: string; message: string }>;
+        conflicts?: FactConflict[];
+      };
+      if (res.status === 409 && data.conflicts?.length) {
+        throw new FactConflictError(data.message ?? msg, data.conflicts);
+      }
       if (data.errors?.length) {
         msg = `${data.message ?? msg}: ${data.errors.map((e) => e.message).join(', ')}`;
       } else if (data.message) {
         msg = data.message;
       }
-    } catch {
-      // ignore
+    } catch (e) {
+      if (e instanceof FactConflictError) throw e;
     }
     throw new Error(msg);
   }
@@ -33,11 +90,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getSchema: () => request<{ schemaVersion: string; fields: FactFieldDefinition[] }>('/api/v1/schema'),
   getPosture: () => request<PostureSnapshot>('/api/v1/posture'),
-  updatePosture: (companyName: string, facts: Record<string, unknown>) =>
+  updatePosture: (companyName: string, facts: Record<string, unknown>, overrides?: Record<string, OverrideReasonCode>) =>
     request<{ posture: PostureSnapshot; evaluation: EvaluationRun }>('/api/v1/posture', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ companyName, facts }),
+      body: JSON.stringify({ companyName, facts, overrides }),
     }),
   importConfigText: (content: string, format: 'json' | 'yaml') =>
     request<{ mappedCount: number; warnings: string[]; posture: PostureSnapshot; evaluation: EvaluationRun }>(
@@ -136,6 +193,20 @@ export const api = {
     }),
   getSample: (name: 'aws-json' | 'infra-yaml') =>
     request<{ fileName: string; format: 'json' | 'yaml'; content: string }>(`/api/v1/samples/${name}`),
-  getReportUrl: (evalId: string, format: 'pdf' | 'xlsx' | 'csv' | 'json' | 'md') =>
-    `/api/v1/reports/${evalId}?format=${format}`,
+  /** 인증 헤더가 필요하므로 앵커 링크 대신 fetch → Blob 다운로드를 사용한다. */
+  downloadReport: async (evalId: string, format: 'pdf' | 'xlsx' | 'csv' | 'json' | 'md') => {
+    const res = await authedFetch(`/api/v1/reports/${encodeURIComponent(evalId)}?format=${format}`);
+    if (!res.ok) throw new Error(`리포트 다운로드 실패 (${res.status})`);
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const m = /filename="?([^";]+)"?/.exec(disposition);
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = m?.[1] ?? `report.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(href);
+  },
 };
