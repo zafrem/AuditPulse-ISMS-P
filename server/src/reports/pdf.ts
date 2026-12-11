@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import PDFDocument from 'pdfkit';
 import type { EvaluationRun, LawBaseline, RuleEvaluationItem } from '../types.js';
+import type { Provenance } from '../engine/provenance.js';
 
 const CANDIDATE_KOREAN_FONTS = [
   process.env.PDF_FONT_PATH,
@@ -40,6 +41,7 @@ const STATUS_COLOR: Record<RuleEvaluationItem['status'], string> = {
 export async function generatePdfReport(
   evaluation: EvaluationRun,
   lawBaselines: LawBaseline[],
+  provenance?: Provenance,
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
@@ -80,6 +82,19 @@ export async function generatePdfReport(
       44,
       73,
     );
+
+    if (provenance) {
+      const e = provenance.evaluation;
+      doc
+        .fontSize(7.5)
+        .fillColor('#94a3b8')
+        .text(
+          `출처: 스냅샷 ${e.postureSnapshotId} | 입력 해시 ${e.inputHash ? e.inputHash.slice(0, 16) : '기록 없음'} | 결과 해시 ${e.resultHash.slice(0, 16)} | 법령 스냅샷 ${provenance.laws.length}종 | 승인 템플릿 ${provenance.templates.length}종`,
+          44,
+          84,
+          { lineBreak: false },
+        );
+    }
 
     doc.moveDown(2.8);
     doc.fillColor('#0f172a');

@@ -10,7 +10,14 @@ import { runDeterministicEvaluation } from './engine/evaluator.js';
 import { readLawMarkdownContent } from './engine/lawSync.js';
 import { runLawSync } from './engine/lawPipeline.js';
 import { validateRule } from './engine/ruleValidation.js';
+import { apiKeyPresent, getRuntimeLlmSettings, saveLlmSettings } from './engine/llm.js';
+import { approveTemplate, checklistToMarkdown, fillTemplates, generateLawTemplate, listTemplates, readTemplate } from './engine/lawTemplate.js';
+import { getLlmUsage } from './engine/llm.js';
+import { verifyAuditExport } from './auditExport.js';
+import { buildProvenance } from './engine/provenance.js';
+import { lawGapReportToMarkdown, runLawGapAnalysis } from './engine/lawGapAnalysis.js';
 import { computeCoverage, loadControlMaster } from './engine/controls.js';
+import { buildCertificationPackage, generateCertificationExcel, generateCertificationMarkdown } from './reports/certification.js';
 import { OVERRIDE_REASON_CODES, mergeFacts } from './engine/merge.js';
 import type { EvaluationRule, OverrideReasonCode } from './types.js';
 import { generatePdfReport } from './reports/pdf.js';
@@ -289,6 +296,40 @@ export function createApiRouter(
     res.json(run);
   });
 
+  // 8-1. ISMS-P 심사 제출 자료: 운영현황 + 관리체계 명세서 + 기준별 이행 증적 (xlsx | md | json)
+  router.get('/certification/package', authorize(...AUDIT_READ_ROLES), async (req, res) => {
+    const run = store.getLatestEvaluationRun();
+    if (!run) {
+      res.status(404).json({ message: '생성할 평가 결과가 없습니다. 먼저 평가를 실행하세요.' });
+      return;
+    }
+    const pkg = buildCertificationPackage({
+      run,
+      rules: store.getAllRules(),
+      master: loadControlMaster(),
+      agents: store.listAgents().map(({ sessionToken: _hidden, ...safe }) => safe),
+      observations: store.listAllAgentFactObservations(),
+      baselines: store.getLawBaselines(),
+      provenance: buildProvenance(store, run),
+    });
+    const format = String(req.query.format ?? 'xlsx').toLowerCase();
+    const baseName = `AuditPulse-certification-${run.id}`;
+    store.addAuditLog(actorName(req), 'CERTIFICATION_PACKAGE_EXPORTED', run.id, `format=${format}`);
+    if (format === 'xlsx') {
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.xlsx"`);
+      res.send(await generateCertificationExcel(pkg));
+    } else if (format === 'md') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.md"`);
+      res.send(generateCertificationMarkdown(pkg));
+    } else if (format === 'json') {
+      res.json(pkg);
+    } else {
+      res.status(400).json({ message: '지원 포맷: xlsx, md, json' });
+    }
+  });
+
   // 9. 멀티포맷 리포트 다운로드 (PDF / Excel / CSV / JSON / Markdown)
   router.get('/reports/:evalId', authorize(...ALL_ROLES), async (req, res) => {
     const format = String(req.query.format ?? 'pdf').toLowerCase();
@@ -301,11 +342,12 @@ export function createApiRouter(
     }
 
     const lawBaselines = store.getLawBaselines();
+    const provenance = buildProvenance(store, run);
     const baseName = `AuditPulse-ISMSP-${run.id}`;
 
     try {
       if (format === 'pdf') {
-        const pdfBuffer = await generatePdfReport(run, lawBaselines);
+        const pdfBuffer = await generatePdfReport(run, lawBaselines, provenance);
         store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=PDF');
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.pdf"`);
@@ -314,7 +356,7 @@ export function createApiRouter(
       }
 
       if (format === 'xlsx' || format === 'excel') {
-        const xlsxBuffer = await generateExcelReport(run, lawBaselines);
+        const xlsxBuffer = await generateExcelReport(run, lawBaselines, provenance);
         store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=XLSX');
         res.setHeader(
           'Content-Type',
@@ -335,7 +377,7 @@ export function createApiRouter(
       }
 
       if (format === 'md' || format === 'markdown') {
-        const md = generateMarkdownReport(run, lawBaselines);
+        const md = generateMarkdownReport(run, lawBaselines, provenance);
         store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=MARKDOWN');
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.md"`);
@@ -344,7 +386,7 @@ export function createApiRouter(
       }
 
       if (format === 'json') {
-        const json = generateJsonReport(run, lawBaselines);
+        const json = generateJsonReport(run, lawBaselines, provenance);
         store.addAuditLog(actorName(req), 'REPORT_EXPORTED', run.id, 'format=JSON');
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${baseName}.json"`);
@@ -356,6 +398,140 @@ export function createApiRouter(
     } catch (err) {
       res.status(500).json({ message: `리포트 생성 중 오류 발생: ${(err as Error).message}` });
     }
+  });
+
+  // 9-0. Claude API(LLM) 설정. API 키는 서버 환경변수/.env 로만 받고 이 API로는 읽거나 쓰지 않는다.
+  router.get('/settings/llm', authorize(...ALL_ROLES), (req, res) => {
+    res.json({ ...getRuntimeLlmSettings(), apiKeyConfigured: apiKeyPresent(), usage: getLlmUsage(store) });
+  });
+
+  router.put('/settings/llm', authorize('SYSTEM_ADMIN'), (req, res) => {
+    const before = getRuntimeLlmSettings();
+    const saved = saveLlmSettings(store, (req.body ?? {}) as Record<string, unknown>);
+    store.addAuditLog(
+      actorName(req),
+      'LLM_SETTINGS_CHANGED',
+      'llm',
+      `enabled=${saved.enabled} model=${saved.model} effort=${saved.effort} allowCompanyData=${before.allowCompanyData}->${saved.allowCompanyData}`,
+    );
+    res.json({ ...saved, apiKeyConfigured: apiKeyPresent() });
+  });
+
+  // 9-0-1. 법령 조문 × 회사 설정 현황 대조 분석(AI 보조): 조문별 부합 여부와 체크포인트
+  router.post('/analysis/law-gap', authorize(...COMPLIANCE_ROLES), async (req, res) => {
+    const settings = getRuntimeLlmSettings();
+    if (!apiKeyPresent() || !settings.enabled) {
+      res.status(409).json({ message: 'Claude API 키(ANTHROPIC_API_KEY)가 없거나 LLM 기능이 꺼져 있습니다. 설정을 확인하세요.' });
+      return;
+    }
+    if (!settings.allowCompanyData) {
+      res.status(409).json({
+        message:
+          '회사 현황 전송이 허용되지 않았습니다. 이 분석은 설정값·판정 결과(회사명·증적 파일·개인정보 제외)를 Claude API로 전송합니다. 설정에서 allowCompanyData를 켠 뒤 실행하세요.',
+      });
+      return;
+    }
+    const run = store.getLatestEvaluationRun();
+    if (!run) {
+      res.status(404).json({ message: '먼저 평가를 실행하세요.' });
+      return;
+    }
+    const lawIds = Array.isArray(req.body?.lawIds) ? (req.body.lawIds as unknown[]).map(String) : undefined;
+    const report = await runLawGapAnalysis(store, run, { lawIds });
+    store.saveAnalysisReport(report);
+    store.addAuditLog(actorName(req), 'LAW_GAP_ANALYSIS_RUN', report.id, `laws=${report.lawsAnalyzed.join(',')} articles=${report.articles.length}`);
+    res.json(report);
+  });
+
+  // 법령 점검 템플릿(회사 무관 공통본): 생성은 Claude(공개 법령·규칙 정의만 전송), 승인 후 모든 회사가 공유
+  router.get('/templates', authorize(...ALL_ROLES), (req, res) => {
+    res.json({
+      templates: listTemplates().map((t) => ({
+        lawId: t.lawId,
+        draft: t.draft && { versionKey: t.draft.versionKey, generatedAt: t.draft.generatedAt, articles: t.draft.articles.length, model: t.draft.model },
+        approved: t.approved && { versionKey: t.approved.versionKey, approvedBy: t.approved.approvedBy, approvedAt: t.approved.approvedAt, articles: t.approved.articles.length },
+      })),
+    });
+  });
+
+  router.get('/templates/:lawId', authorize(...ALL_ROLES), (req, res) => {
+    const kind = req.query.kind === 'approved' ? 'approved' : 'draft';
+    const t = readTemplate(String(req.params.lawId), kind);
+    if (!t) {
+      res.status(404).json({ message: '템플릿이 없습니다.' });
+      return;
+    }
+    res.json(t);
+  });
+
+  router.post('/templates/generate', authorize(...COMPLIANCE_ROLES), async (req, res) => {
+    if (!apiKeyPresent() || !getRuntimeLlmSettings().enabled) {
+      res.status(409).json({ message: 'Claude API 키(ANTHROPIC_API_KEY)가 없거나 LLM 기능이 꺼져 있습니다.' });
+      return;
+    }
+    const requested = Array.isArray(req.body?.lawIds) ? (req.body.lawIds as unknown[]).map(String) : null;
+    const lawIds = requested ?? store.getLawBaselines().map((b) => b.lawId);
+    const results = [];
+    for (const lawId of lawIds) {
+      const r = await generateLawTemplate(store, lawId);
+      results.push({ lawId, modelCalls: r.modelCalls, reusedArticles: r.reusedArticles, generatedArticles: r.generatedArticles, errors: r.errors });
+    }
+    store.addAuditLog(actorName(req), 'LAW_TEMPLATE_GENERATED', lawIds.join(','), JSON.stringify(results.map((r) => [r.lawId, r.generatedArticles, r.reusedArticles])));
+    res.json({ results });
+  });
+
+  router.post('/templates/:lawId/approve', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const t = approveTemplate(String(req.params.lawId), actorName(req));
+    if (!t) {
+      res.status(404).json({ message: '승인할 템플릿 초안이 없습니다.' });
+      return;
+    }
+    store.addAuditLog(actorName(req), 'LAW_TEMPLATE_APPROVED', t.lawId, t.versionKey);
+    res.json(t);
+  });
+
+  // 회사별 점검 체크리스트: 승인된 템플릿에 규칙 엔진 판정을 채운다(LLM 호출 없음)
+  router.get('/checklist', authorize(...AUDIT_READ_ROLES), (req, res) => {
+    const run = store.getLatestEvaluationRun();
+    if (!run) {
+      res.status(404).json({ message: '먼저 평가를 실행하세요.' });
+      return;
+    }
+    const includeDraft = req.query.includeDraft === 'true';
+    const templates = listTemplates()
+      .map((t) => t.approved ?? (includeDraft ? t.draft : null))
+      .filter((t): t is NonNullable<typeof t> => !!t);
+    if (templates.length === 0) {
+      res.status(404).json({ message: '승인된 법령 점검 템플릿이 없습니다. 템플릿을 생성·승인하세요.' });
+      return;
+    }
+    const checklist = fillTemplates(templates, run, new Date(), buildProvenance(store, run));
+    if (String(req.query.format ?? 'json') === 'md') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="AuditPulse-checklist-${run.id}.md"`);
+      res.send(checklistToMarkdown(checklist, run.companyName));
+      return;
+    }
+    res.json(checklist);
+  });
+
+  router.get('/analysis/reports', authorize(...ALL_ROLES), (req, res) => {
+    res.json({ reports: store.listAnalysisReports(20) });
+  });
+
+  router.get('/analysis/reports/:id', authorize(...ALL_ROLES), (req, res) => {
+    const report = store.getAnalysisReport(String(req.params.id));
+    if (!report) {
+      res.status(404).json({ message: '분석 리포트를 찾을 수 없습니다.' });
+      return;
+    }
+    if (String(req.query.format ?? 'json') === 'md') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="AuditPulse-law-gap-${report.id}.md"`);
+      res.send(lawGapReportToMarkdown(report));
+      return;
+    }
+    res.json(report);
   });
 
   // 9-1. 통제항목 커버리지: docs/ismsp-controls.csv(공식 목록)가 있을 때 마스터 대비 규칙·자동수집 현황 계산
@@ -546,6 +722,20 @@ export function createApiRouter(
   });
 
   // 16. 감사 로그 조회
+  // 감사 로그 내보내기 파일(JSON Lines)의 해시 체인 검증
+  router.get('/audit-logs/verify', authorize(...AUDIT_READ_ROLES), (req, res) => {
+    const info = store.getAuditExportInfo();
+    if (info.mode !== 'file') {
+      res.json({ mode: info.mode, verified: false, message: '파일 내보내기가 켜져 있지 않아 검증할 수 없습니다(AUDIT_LOG_EXPORT=file).' });
+      return;
+    }
+    try {
+      res.json({ mode: info.mode, file: info.file, verified: true, ...verifyAuditExport(info.file) });
+    } catch {
+      res.json({ mode: info.mode, file: info.file, verified: false, message: '내보내기 파일이 아직 없습니다.' });
+    }
+  });
+
   router.get('/audit-logs', authorize(...AUDIT_READ_ROLES), (req, res) => {
     res.json({ logs: store.getAuditLogs(100) });
   });

@@ -7,8 +7,16 @@ import { ContinuousMonitor } from './scheduler.js';
 import { AgentManagerCore } from './agentManager.js';
 import { createApiRouter } from './routes.js';
 import { startLawSyncSchedule } from './engine/lawPipeline.js';
+import { loadLlmSettings } from './engine/llm.js';
 import { assertAuthConfigured, authenticate, parseApiTokens } from './auth.js';
-import { CLIENT_DIST_DIR } from './paths.js';
+import { CLIENT_DIST_DIR, REPO_ROOT } from './paths.js';
+
+// 저장소 루트의 .env(Git 제외)를 읽는다. 이미 설정된 환경변수는 덮어쓰지 않는다.
+try {
+  process.loadEnvFile(path.join(REPO_ROOT, '.env'));
+} catch {
+  // .env 없음
+}
 
 const PORT = Number(process.env.PORT ?? 4000);
 const GRPC_PORT = Number(process.env.GRPC_PORT ?? 50051);
@@ -18,6 +26,7 @@ export function createApp(dataDir?: string) {
   const authConfig = parseApiTokens(process.env.AUDITPULSE_API_TOKENS);
   assertAuthConfigured(authConfig);
   const store = new AuditPulseStore(dataDir);
+  loadLlmSettings(store);
   const monitor = new ContinuousMonitor(store, INTERVAL_SECONDS);
   const agentManager = new AgentManagerCore(store, monitor);
   monitor.start();

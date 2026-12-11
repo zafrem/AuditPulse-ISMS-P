@@ -124,6 +124,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'json')}>
             <Download size={14} /> JSON
           </button>
+          <span className="report-label">심사 제출 자료:</span>
+          <button type="button" className="btn btn-sm btn-report" onClick={() => void api.downloadCertification('xlsx')}>
+            <FileSpreadsheet size={14} /> 운영현황·명세서·이행증적 (Excel)
+          </button>
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadCertification('md')}>
+            <Download size={14} /> Markdown
+          </button>
         </div>
       </div>
 

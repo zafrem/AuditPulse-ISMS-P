@@ -1,3 +1,4 @@
+import { askClaudeJson } from './llm.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -234,45 +235,13 @@ export async function syncLawsAndProposeDraft(params: {
   let changeSummary =
     '취약점 정기 점검 주기 요건이 연 1회(365일)에서 반기 1회(180일)로 강화됨에 따라 RULE-TECH-010의 임계치를 <= 180으로 조정하는 초안을 생성했습니다.';
 
-  const openaiKey = process.env.OPENAI_API_KEY?.trim();
-  if (openaiKey) {
-    try {
-      const llmRes = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openaiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          temperature: 0,
-          messages: [
-            {
-              role: 'system',
-              content:
-                '당신은 한국 개인정보보호법·ISMS-P 규칙 분석기입니다. 공개 법령 변경 전/후 텍스트를 2문장 이내의 한국어로 요약하십시오.',
-            },
-            {
-              role: 'user',
-              content: `변경 전: ${diffBefore}\n변경 후: ${diffAfter}`,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (llmRes.ok) {
-        const data = (await llmRes.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = data.choices?.[0]?.message?.content?.trim();
-        if (content) {
-          changeSummary = content;
-          generatedBy = 'OPENAI_LLM';
-        }
-      }
-    } catch {
-      // LLM 호출 실패 시 결정론적 Diff 요약으로 폴백
-    }
+  const llm = await askClaudeJson(
+    '당신은 한국 개인정보보호법·ISMS-P 규칙 분석기입니다. 공개 법령 변경 전/후 텍스트를 2문장 이내의 한국어로 요약해 JSON 객체 {"summary": "..."} 하나만 출력하십시오.',
+    `변경 전: ${diffBefore}\n변경 후: ${diffAfter}`,
+  );
+  if (typeof llm?.summary === 'string' && llm.summary.trim()) {
+    changeSummary = llm.summary.trim();
+    generatedBy = 'CLAUDE_LLM';
   }
 
   const proposal: RuleDraftProposal = {

@@ -1,3 +1,4 @@
+import { llmConfigured } from './engine/llm.js';
 import { runDeterministicEvaluation } from './engine/evaluator.js';
 import type { AuditPulseStore } from './db.js';
 import type { EvaluationRun, SchedulerStatus } from './types.js';
@@ -101,7 +102,7 @@ export class ContinuousMonitor {
       nextRunAt: this.nextRunAt,
       totalRuns: this.totalRuns,
       lawApiConfigured: Boolean(process.env.LAW_API_OC?.trim()),
-      llmConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      llmConfigured: llmConfigured(),
     };
   }
 }

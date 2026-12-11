@@ -169,8 +169,8 @@ test('동기화 파이프라인: 최초 기준 스냅샷 → 조문 변경 감�
 
 test('LLM 보조: 스키마 검증을 통과한 제안만 반영하고 회사 현황은 전송하지 않음', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-law-llm-'));
-  const prevKey = process.env.OPENAI_API_KEY;
-  process.env.OPENAI_API_KEY = 'test-key';
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
   try {
     const store = new AuditPulseStore(tmp);
     await runLawSync(store, { actor: 't' });
@@ -185,14 +185,18 @@ test('LLM 보조: 스키마 검증을 통과한 제안만 반영하고 회사 �
     const llm = (evaluation: unknown) =>
       (async (_url: string, init: { body: string }) => {
         sent.push(init.body);
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ summary: '취약점 점검 주기가 단축되었습니다.', evaluation }) } }] });
+        return Response.json({
+          id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null,
+          content: [{ type: 'text', text: JSON.stringify({ summary: '취약점 점검 주기가 단축되었습니다.', evaluation }) }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
       }) as unknown as typeof fetch;
 
     // 유효한 제안 → 반영(needsManualEdit=false), 그래도 PENDING
     tamper('제6조');
     const ok = await runLawSync(store, { fetchImpl: llm({ all: [{ fact: 'tech.vulnerability_scan_interval_days', op: '<=', value: 180 }] }) });
     const p010 = ok.generatedProposals.find((p) => p.proposedRule.ruleId === 'RULE-TECH-010')!;
-    assert.equal(p010.generatedBy, 'OPENAI_LLM');
+    assert.equal(p010.generatedBy, 'CLAUDE_LLM');
     assert.equal(p010.needsManualEdit, false);
     assert.equal((p010.proposedRule.evaluation.all![0] as { value: number }).value, 180);
     assert.equal(p010.status, 'PENDING');
@@ -211,8 +215,8 @@ test('LLM 보조: 스키마 검증을 통과한 제안만 반영하고 회사 �
       assert.ok(body.includes('allowedFacts') && body.includes('currentRule'));
     }
   } finally {
-    if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = prevKey;
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevKey;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -296,4 +300,332 @@ test('통제 커버리지: 마스터 없음 → 코드 미검증, 마스터 있�
   }
   assert.equal(loadControlMaster('/nonexistent.csv'), null);
   assert.equal(ruleAutomationLevel(INITIAL_RULES.find((r) => r.ruleId === 'RULE-TECH-013')!), 'AUTO');
+});
+
+test('심사 제출 자료: 마스터 없을 때 부분표, 있을 때 전체 행·수동 증적 필요 표시, 엑셀 3개 시트', async () => {
+  const { buildCertificationPackage, generateCertificationExcel, generateCertificationMarkdown } = await import('../src/reports/certification.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-cert-'));
+  try {
+    const store = new AuditPulseStore(tmp);
+    const run = store.getLatestEvaluationRun() ?? runDeterministicEvaluation({
+      posture: store.getCurrentPosture(), rules: store.getAllRules(), trigger: 'MANUAL',
+      rulesetVersion: '2026.2.0', lawBaselineVersion: 'x',
+    } as never);
+    const common = { run, rules: store.getAllRules(), agents: [], observations: [], baselines: store.getLawBaselines() };
+
+    const partial = buildCertificationPackage({ ...common, master: null });
+    assert.equal(partial.masterLoaded, false);
+    assert.ok(partial.notices.some((n) => n.includes('101개')));
+    assert.ok(partial.criteria.every((c) => /^\d+(\.\d+)+$/.test(c.code)), '검증 불가 코드(TBD)는 기준표에 넣지 않음');
+
+    const master = [
+      { code: partial.criteria[0].code, name: partial.criteria[0].name, domain: 'd' },
+      { code: '9.9.9', name: '규칙 없는 기준', domain: 'd' },
+    ];
+    const full = buildCertificationPackage({ ...common, master });
+    const none = full.criteria.find((c) => c.code === '9.9.9')!;
+    assert.equal(none.status, null);
+    assert.equal(none.automation, 'NO_RULE');
+    assert.ok(none.gaps[0].includes('수동'));
+    assert.equal(full.coverage.criteriaTotal, 2);
+
+    const xlsx = await generateCertificationExcel(full);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsx as never);
+    assert.deepEqual(wb.worksheets.map((w) => w.name), ['안내', '1.관리체계 운영현황', '2.관리체계 명세서', '3.기준별 이행 증적']);
+    assert.ok(generateCertificationMarkdown(full).includes('9.9.9 규칙 없는 기준 — 수동 증적 필요'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('법령-현황 대조 분석: 설정 게이트, 전송 데이터 최소화, 응답 검증(없는 팩트 키 제거)', async () => {
+  const { runLawGapAnalysis, lawGapReportToMarkdown } = await import('../src/engine/lawGapAnalysis.js');
+  const { loadLlmSettings, saveLlmSettings, getRuntimeLlmSettings } = await import('../src/engine/llm.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-gap-'));
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  try {
+    const store = new AuditPulseStore(tmp);
+    loadLlmSettings(store);
+    assert.equal(getRuntimeLlmSettings().allowCompanyData, false, '기본값은 회사 현황 전송 금지');
+    assert.equal(saveLlmSettings(store, { model: 'bad model!', effort: 'huge' as never, allowCompanyData: true }).model, 'claude-opus-5-5');
+    assert.equal(saveLlmSettings(store, { effort: 'high' }).effort, 'high');
+    assert.equal(loadLlmSettings(store).allowCompanyData, true, '설정은 DB에 저장되어 재시작 후에도 유지');
+
+    await runLawSync(store, { actor: 't' });
+    const posture = store.getCurrentPosture();
+    posture.companyName = '비밀상사주식회사';
+    const run = runDeterministicEvaluation({ posture, rules: store.getAllRules(), trigger: 'MANUAL', rulesetVersion: 'x', lawBaselineVersion: 'y' } as never);
+
+    const bodies: string[] = [];
+    const fake = (async (_u: string, init: { body: string }) => {
+      bodies.push(init.body);
+      const req = JSON.parse(JSON.parse(init.body).messages[0].content) as { articles: Array<{ articleNo: string }> };
+      return Response.json({
+        id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+        content: [{ type: 'text', text: JSON.stringify({ articles: req.articles.map((a) => ({
+          articleNo: a.articleNo, requirementSummary: '요약', assessment: 'GAP', evidenceFacts: ['tech.vulnerability_scan_interval_days', 'made.up'],
+          gaps: ['차이'], checkpoints: [{ text: '점검 이력 확인', priority: 'HIGH' }, { text: '기타', priority: 'WEIRD' }],
+        })) }) }],
+      });
+    }) as unknown as typeof fetch;
+
+    const report = await runLawGapAnalysis(store, run, { lawIds: ['LAW-SAFE'], fetchImpl: fake });
+    assert.deepEqual(report.lawsAnalyzed, ['LAW-SAFE']);
+    assert.ok(report.articles.length > 0);
+    const art6 = report.articles.find((a) => a.articleNo === '제6조')!;
+    assert.ok(!art6.evidenceFacts.includes('made.up'), '전송하지 않은 팩트 키는 제거');
+    assert.equal(art6.checkpoints[1].priority, 'MEDIUM');
+    assert.ok(Object.keys(art6.engineStatuses).includes('RULE-TECH-010'));
+    assert.ok(bodies.every((b) => !b.includes('비밀상사')), '회사명 미전송');
+    assert.ok(bodies.every((b) => !b.includes('sha256') && !b.includes('fileName')), '증적 파일 정보 미전송');
+    assert.ok(lawGapReportToMarkdown(report).includes('- [ ] (HIGH) 점검 이력 확인'));
+
+    // 응답 형식 오류 → 해당 법령은 오류로 기록, 예외 없음
+    saveLlmSettings(store, { effort: 'low' }); // 캐시 키가 달라지므로 실제 호출 경로를 탄다
+    const bad = await runLawGapAnalysis(store, run, { lawIds: ['LAW-SAFE'], fetchImpl: (async () => Response.json({ nope: 1 }, { status: 500 })) as unknown as typeof fetch });
+    assert.equal(bad.articles.length, 0);
+    assert.ok(bad.errors[0].includes('LAW-SAFE'));
+  } finally {
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prevKey;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('REST: 회사 현황 전송 허용 전에는 대조 분석 거부(409), 설정은 SYSTEM_ADMIN이 변경', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-gap-rest-'));
+  const prevTokens = process.env.AUDITPULSE_API_TOKENS;
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  delete process.env.AUDITPULSE_API_TOKENS;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  const { createApp } = await import('../src/index.js');
+  const { app, monitor } = createApp(tmp);
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+    const s = await (await fetch(`${base}/settings/llm`)).json() as { allowCompanyData: boolean; apiKeyConfigured: boolean; apiKey?: string };
+    assert.equal(s.allowCompanyData, false);
+    assert.equal(s.apiKeyConfigured, true);
+    assert.equal(JSON.stringify(s).includes('test-key'), false, '키 값은 응답에 노출되지 않음');
+    assert.equal((await fetch(`${base}/analysis/law-gap`, { method: 'POST' })).status, 409);
+    const put = await fetch(`${base}/settings/llm`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowCompanyData: true }) });
+    assert.equal(((await put.json()) as { allowCompanyData: boolean }).allowCompanyData, true);
+    monitor.configure({ enabled: false });
+  } finally {
+    server.close();
+    if (prevTokens !== undefined) process.env.AUDITPULSE_API_TOKENS = prevTokens;
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prevKey;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('법령 점검 템플릿: 생성(회사 데이터 미전송)·증분 재사용·승인·회사별 엔진 채움·분석 결과 재사용·토큰 기록', async () => {
+  const { generateLawTemplate, approveTemplate, readTemplate, fillTemplates, checklistToMarkdown } = await import('../src/engine/lawTemplate.js');
+  const { loadLlmSettings, saveLlmSettings, getLlmUsage } = await import('../src/engine/llm.js');
+  const { runLawGapAnalysis } = await import('../src/engine/lawGapAnalysis.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-tpl-'));
+  const tplDir = path.join(tmp, 'templates');
+  const prevKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'test-key';
+  try {
+    const store = new AuditPulseStore(path.join(tmp, 'data'));
+    loadLlmSettings(store);
+    saveLlmSettings(store, { enabled: true, allowCompanyData: true });
+    await runLawSync(store, { actor: 't' });
+
+    const bodies: string[] = [];
+    const reply = (text: unknown) => Response.json({
+      id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', stop_sequence: null,
+      usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: 'text', text: JSON.stringify(text) }],
+    });
+    const fake = (async (_u: string, init: { body: string }) => {
+      bodies.push(init.body);
+      const req = JSON.parse(JSON.parse(init.body).messages[0].content) as { articles: Array<{ articleNo: string; linkedRules?: Array<{ ruleId: string; factKeys: string[] }> }> };
+      return reply({ articles: req.articles.map((a) => ({
+        articleNo: a.articleNo, requirementSummary: `${a.articleNo} 요약`,
+        checkpoints: [
+          { text: '자동 점검 항목', priority: 'HIGH', ruleIds: [...(a.linkedRules?.map((r) => r.ruleId) ?? []), 'RULE-NOPE'], factKeys: [...(a.linkedRules?.[0]?.factKeys ?? []), 'made.up'], evidenceHint: '' },
+          { text: '정책 문서 확인', priority: 'LOW', ruleIds: [], factKeys: [], evidenceHint: '내부 정책 문서' },
+        ],
+      })) });
+    }) as unknown as typeof fetch;
+
+    // 1) 생성: 회사 데이터가 요청에 없고, 존재하지 않는 규칙/팩트 참조는 제거된다
+    const gen = await generateLawTemplate(store, 'LAW-SAFE', { dir: tplDir, fetchImpl: fake });
+    assert.equal(gen.errors.length, 0);
+    assert.ok(gen.modelCalls >= 1 && gen.generatedArticles === gen.template!.articles.length);
+    assert.ok(bodies.every((b) => !b.includes('샘플') && !b.includes('companyName')));
+    const art6 = gen.template!.articles.find((a) => a.articleNo === '제6조')!;
+    assert.ok(art6.checkpoints[0].ruleIds.includes('RULE-TECH-010'));
+    assert.ok(!art6.checkpoints[0].ruleIds.includes('RULE-NOPE') && !art6.checkpoints[0].factKeys.includes('made.up'));
+    assert.equal(art6.checkpoints[0].id, 'LAW-SAFE:제6조:1');
+
+    // 2) 변경 없으면 호출 0, 한 조문만 바뀌면 그 조문만 재생성
+    const before = bodies.length;
+    const same = await generateLawTemplate(store, 'LAW-SAFE', { dir: tplDir, fetchImpl: fake });
+    assert.equal(same.modelCalls, 0);
+    assert.equal(bodies.length, before);
+    const snap = store.getLatestLawSnapshot('LAW-SAFE')!;
+    store.saveLawSnapshot({ ...snap, capturedAt: new Date().toISOString(), docHash: 'changed',
+      articles: snap.articles.map((a) => (a.articleNo === '제6조' ? { ...a, text: a.text + ' 개정', hash: 'new6' } : a)) });
+    const inc = await generateLawTemplate(store, 'LAW-SAFE', { dir: tplDir, fetchImpl: fake });
+    assert.equal(inc.generatedArticles, 1);
+    assert.equal(inc.modelCalls, 1);
+    assert.equal(inc.reusedArticles, snap.articles.length - 1);
+
+    // 3) 승인 전에는 approved 없음, 승인 후 생성
+    assert.equal(readTemplate('LAW-SAFE', 'approved', tplDir), null);
+    const approved = approveTemplate('LAW-SAFE', 'tester', tplDir)!;
+    assert.equal(approved.status, 'APPROVED');
+    assert.equal(readTemplate('LAW-SAFE', 'approved', tplDir)!.approvedBy, 'tester');
+
+    // 4) 회사별 채움: LLM 호출 없이 엔진 판정으로 채우고, 규칙 없는 항목은 수동 확인
+    const calls = bodies.length;
+    const run = runDeterministicEvaluation({ posture: store.getCurrentPosture(), rules: store.getAllRules(), trigger: 'MANUAL', rulesetVersion: 'x', lawBaselineVersion: 'y' } as never);
+    const checklist = fillTemplates([approved], run);
+    assert.equal(bodies.length, calls);
+    const items = checklist.articles.flatMap((a) => a.items);
+    assert.ok(items.some((i) => i.status === 'MANUAL' && i.evidenceHint === '내부 정책 문서'));
+    assert.ok(items.some((i) => i.status !== 'MANUAL' && i.basis.includes('RULE-')));
+    assert.equal(Object.values(checklist.summary).reduce((a, b) => a + b, 0), items.length);
+    assert.ok(checklistToMarkdown(checklist, '테스트').includes('정책 문서 확인'));
+
+    // 5) 분석 결과 재사용: 같은 입력이면 두 번째 실행은 모델 호출 0
+    const gapFake = (async (_u: string, init: { body: string }) => {
+      bodies.push(init.body);
+      const req = JSON.parse(JSON.parse(init.body).messages[0].content) as { articles: Array<{ articleNo: string }> };
+      return reply({ articles: req.articles.map((a) => ({ articleNo: a.articleNo, requirementSummary: 's', assessment: 'GAP', evidenceFacts: [], gaps: [], checkpoints: [] })) });
+    }) as unknown as typeof fetch;
+    const r1 = await runLawGapAnalysis(store, run, { lawIds: ['LAW-SAFE'], fetchImpl: gapFake });
+    const n = bodies.length;
+    const r2 = await runLawGapAnalysis(store, run, { lawIds: ['LAW-SAFE'], fetchImpl: gapFake });
+    assert.equal(bodies.length, n, '두 번째 실행은 호출 없음');
+    assert.equal(r2.cachedArticles, r1.articles.length);
+    assert.equal(r2.articles.length, r1.articles.length);
+
+    // 6) 토큰 사용량이 누적 기록된다
+    const usage = getLlmUsage(store);
+    assert.ok(usage.calls >= 3 && usage.inputTokens >= 300 && usage.outputTokens >= 150);
+  } finally {
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prevKey;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('감사 로그 JSON 내보내기: 해시 체인, 재시작 후 이어쓰기, 수정·삭제 탐지, off 모드', async () => {
+  const { verifyAuditExport, GENESIS_HASH } = await import('../src/auditExport.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-audit-'));
+  const prevMode = process.env.AUDIT_LOG_EXPORT;
+  const prevFile = process.env.AUDIT_LOG_FILE;
+  delete process.env.AUDIT_LOG_EXPORT;
+  delete process.env.AUDIT_LOG_FILE;
+  try {
+    const store = new AuditPulseStore(tmp);
+    const file = store.getAuditExportInfo().file;
+    assert.equal(file, path.join(tmp, 'logs', 'audit.jsonl'));
+    store.addAuditLog('alice', 'TEST_A', 't1', '첫 번째');
+    store.addAuditLog('bob', 'TEST_B', 't2', '두 번째');
+    const v1 = verifyAuditExport(file);
+    assert.equal(v1.ok, true);
+    const lines = fs.readFileSync(file, 'utf-8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines[0].prevHash, GENESIS_HASH);
+    assert.equal(lines[lines.length - 1].action, 'TEST_B');
+    assert.equal(lines[lines.length - 1].prevHash, lines[lines.length - 2].hash);
+    // DB의 감사 로그와 같은 내용이 남는다
+    assert.ok(store.getAuditLogs(5).some((l) => l.action === 'TEST_B' && l.actor === 'bob'));
+
+    // 재시작(새 저장소 객체) 후에도 체인이 이어진다
+    const again = new AuditPulseStore(tmp);
+    again.addAuditLog('carol', 'TEST_C', 't3', '재시작 후');
+    assert.equal(verifyAuditExport(file).ok, true);
+
+    // 내용 수정 탐지
+    const original = fs.readFileSync(file, 'utf-8');
+    fs.writeFileSync(file, original.replace('두 번째', '조작됨'));
+    const edited = verifyAuditExport(file);
+    assert.equal(edited.ok, false);
+    assert.match(edited.reason ?? '', /해시 불일치/);
+    // 중간 줄 삭제 탐지
+    const rows = original.trim().split('\n');
+    const removed = rows.filter((_, i) => i !== 1).join('\n') + '\n';
+    fs.writeFileSync(file, removed);
+    assert.equal(verifyAuditExport(file).ok, false);
+    fs.writeFileSync(file, original);
+    assert.equal(verifyAuditExport(file).ok, true);
+
+    // off 모드는 파일을 만들지 않는다
+    process.env.AUDIT_LOG_EXPORT = 'off';
+    const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-audit-off-'));
+    const off = new AuditPulseStore(tmp2);
+    off.addAuditLog('x', 'Y', 'z', 'w');
+    assert.equal(fs.existsSync(path.join(tmp2, 'logs', 'audit.jsonl')), false);
+    fs.rmSync(tmp2, { recursive: true, force: true });
+  } finally {
+    if (prevMode === undefined) delete process.env.AUDIT_LOG_EXPORT; else process.env.AUDIT_LOG_EXPORT = prevMode;
+    if (prevFile === undefined) delete process.env.AUDIT_LOG_FILE; else process.env.AUDIT_LOG_FILE = prevFile;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('출처 요약: 입력 해시는 입력이 바뀌면 달라지고, 모든 리포트에 출처가 포함됨', async () => {
+  const { buildProvenance, provenanceLines } = await import('../src/engine/provenance.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const { generateMarkdownReport, generateJsonReport } = await import('../src/reports/text.js');
+  const { generateExcelReport } = await import('../src/reports/excel.js');
+  const { buildCertificationPackage, generateCertificationMarkdown, generateCertificationExcel } = await import('../src/reports/certification.js');
+  const { fillTemplates, checklistToMarkdown } = await import('../src/engine/lawTemplate.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-prov-'));
+  try {
+    const store = new AuditPulseStore(tmp);
+    await runLawSync(store, { actor: 't' });
+    const posture = store.getCurrentPosture();
+    const rules = store.getAllRules();
+    const evalOf = (p: typeof posture) =>
+      runDeterministicEvaluation({ posture: p, rules, trigger: 'MANUAL', rulesetVersion: 'r1', lawBaselineVersion: 'l1', previousComplianceRate: null });
+
+    const run1 = evalOf(posture);
+    const run1b = evalOf(posture);
+    assert.match(run1.inputHash ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(run1.inputHash, run1b.inputHash, '같은 입력이면 같은 해시');
+    const changed = structuredClone(posture);
+    const key = Object.keys(changed.facts)[0];
+    changed.facts[key] = { ...changed.facts[key], value: typeof changed.facts[key].value === 'boolean' ? !changed.facts[key].value : 'x' as never };
+    assert.notEqual(evalOf(changed).inputHash, run1.inputHash, '입력이 바뀌면 해시가 달라짐');
+
+    const prov = buildProvenance(store, run1);
+    assert.equal(prov.evaluation.id, run1.id);
+    assert.equal(prov.evaluation.inputHash, run1.inputHash);
+    assert.ok(prov.laws.some((l) => l.lawId === 'LAW-SAFE'));
+    assert.equal(prov.evaluation.resultHash, buildProvenance(store, run1).evaluation.resultHash, '결과 해시는 결정적');
+    const lines = provenanceLines(prov).join('\n');
+    assert.ok(lines.includes(run1.id) && lines.includes('LAW-SAFE'));
+    const shortInput = run1.inputHash!.slice(0, 16);
+
+    const baselines = store.getLawBaselines();
+    assert.ok(generateMarkdownReport(run1, baselines, prov).includes(shortInput));
+    assert.equal(JSON.parse(generateJsonReport(run1, baselines, prov)).provenance.evaluation.inputHash, run1.inputHash);
+
+    const ExcelJS = (await import('exceljs')).default;
+    const sheetText = async (buf: Buffer, name: string) => {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf as never);
+      const out: string[] = [];
+      wb.getWorksheet(name)!.eachRow((r) => out.push(r.values!.toString()));
+      return out.join('\n');
+    };
+    assert.ok((await sheetText(await generateExcelReport(run1, baselines, prov), '진단 요약')).includes(shortInput));
+
+    const pkg = buildCertificationPackage({ run: run1, rules, master: null, agents: [], observations: [], baselines, provenance: prov });
+    assert.ok(generateCertificationMarkdown(pkg).includes(shortInput));
+    assert.ok((await sheetText(await generateCertificationExcel(pkg), '안내')).includes(shortInput));
+    assert.ok(checklistToMarkdown(fillTemplates([], run1, new Date(), prov)).includes(shortInput));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

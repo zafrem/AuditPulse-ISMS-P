@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { EvaluationRun, EvaluationStatus, LawBaseline } from '../types.js';
+import { provenanceLines, type Provenance } from '../engine/provenance.js';
 
 const STATUS_FILL: Record<EvaluationStatus, string> = {
   PASS: 'FFD1FAE5',
@@ -13,6 +14,7 @@ const STATUS_FILL: Record<EvaluationStatus, string> = {
 export async function generateExcelReport(
   evaluation: EvaluationRun,
   lawBaselines: LawBaseline[],
+  provenance?: Provenance,
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'AuditPulse-ISMS-P';
@@ -45,6 +47,12 @@ export async function generateExcelReport(
       value: '본 자료는 내부 자체 점검용 자동 분석 결과이며 법률 자문이나 공식 인증심사를 대체하지 않습니다.',
     },
   ]);
+
+  if (provenance) {
+    summarySheet.addRow({});
+    summarySheet.addRow({ metric: '[출처 요약]', value: '' }).font = { bold: true };
+    for (const l of provenanceLines(provenance)) summarySheet.addRow({ metric: '', value: l });
+  }
 
   summarySheet.addRow({});
   const domainHeader = summarySheet.addRow(['ISMS-P 영역', '준수율 / 세부 현황']);

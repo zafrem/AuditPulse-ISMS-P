@@ -220,6 +220,8 @@ export interface EvaluationRun {
   executedAt: string;
   companyName: string;
   postureSnapshotId: string;
+  /** 평가 입력(현황 팩트, 증적 해시, 규칙 버전)의 SHA-256. 리포트 출처 추적용 */
+  inputHash?: string;
   rulesetVersion: string;
   lawBaselineVersion: string;
   summary: EvaluationSummary;
@@ -247,7 +249,7 @@ export interface RuleDraftProposal {
   changeSummary: string;
   diffBefore: string;
   diffAfter: string;
-  generatedBy: 'OPENAI_LLM' | 'RULE_DIFF_ENGINE';
+  generatedBy: 'CLAUDE_LLM' | 'RULE_DIFF_ENGINE';
   proposedRule: EvaluationRule;
   /** 이 초안을 만든 법령 조문 변경 (조항 단위 Diff 파이프라인에서 생성된 경우) */
   sourceChange?: {

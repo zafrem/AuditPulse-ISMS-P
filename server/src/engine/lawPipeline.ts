@@ -11,6 +11,7 @@ import {
 } from './lawParser.js';
 import { loadLocalMarkdownLaws, readLawMarkdownContent, syncLawsAndProposeDraft } from './lawSync.js';
 import { validateRule } from './ruleValidation.js';
+import { askClaudeJson, llmConfigured } from './llm.js';
 
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -128,13 +129,12 @@ interface LlmSuggestion {
 }
 
 /**
- * LLM에는 공개 법령 조문(변경 전/후)과 규칙 정의, 허용 팩트 키(스키마 메타데이터)만 전달한다.
+ * Claude API에는 공개 법령 조문(변경 전/후)과 규칙 정의, 허용 팩트 키(스키마 메타데이터)만 전달한다.
  * 회사 현황·증적 값은 전혀 전송하지 않는다. 응답은 반드시 스키마 검증을 통과해야 반영된다.
  */
 export async function suggestWithLlm(
   change: LawChange,
   rule: EvaluationRule,
-  apiKey: string,
   fetchImpl: typeof fetch,
 ): Promise<LlmSuggestion | null> {
   const factCatalog = FACT_SCHEMA.map((f) => ({
@@ -144,46 +144,26 @@ export async function suggestWithLlm(
     min: f.min,
     max: f.max,
   }));
-  try {
-    const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              '당신은 한국 개인정보보호법·ISMS-P 규칙 분석기입니다. 공개 법령 조문의 변경 전/후와 현재 평가 규칙(JSON)을 받아, ' +
-              'JSON 객체 {"summary": "2문장 이내 변경 요약", "evaluation": 수정된 evaluation 또는 null} 만 출력하십시오. ' +
-              'evaluation은 {"all":[{"fact","op","value"}],"any":[...]} 형식이며 fact는 제공된 팩트 목록의 key만 사용할 수 있습니다. ' +
-              '조문 변경이 평가 조건에 영향을 주지 않거나 확신할 수 없으면 evaluation을 null로 하십시오.',
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              law: change.lawName,
-              article: change.articleNo,
-              before: change.before,
-              after: change.after,
-              currentRule: { ruleId: rule.ruleId, title: rule.title, evaluation: rule.evaluation },
-              allowedFacts: factCatalog,
-            }),
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? '{}') as Partial<LlmSuggestion>;
-    if (typeof parsed.summary !== 'string' || parsed.summary.trim().length === 0) return null;
-    return { summary: parsed.summary.trim(), evaluation: parsed.evaluation ?? undefined };
-  } catch {
-    return null;
-  }
+  const parsed = await askClaudeJson(
+    '당신은 한국 개인정보보호법·ISMS-P 규칙 분석기입니다. 공개 법령 조문의 변경 전/후와 현재 평가 규칙(JSON)을 받아, ' +
+      'JSON 객체 {"summary": "2문장 이내 변경 요약", "evaluation": 수정된 evaluation 또는 null} 하나만 출력하십시오(설명·코드블록 금지). ' +
+      'evaluation은 {"all":[{"fact","op","value"}],"any":[...]} 형식이며 fact는 제공된 팩트 목록의 key만 사용할 수 있습니다. ' +
+      '조문 변경이 평가 조건에 영향을 주지 않거나 확신할 수 없으면 evaluation을 null로 하십시오.',
+    JSON.stringify({
+      law: change.lawName,
+      article: change.articleNo,
+      before: change.before,
+      after: change.after,
+      currentRule: { ruleId: rule.ruleId, title: rule.title, evaluation: rule.evaluation },
+      allowedFacts: factCatalog,
+    }),
+    { fetchImpl },
+  );
+  if (!parsed || typeof parsed.summary !== 'string' || parsed.summary.trim().length === 0) return null;
+  return {
+    summary: parsed.summary.trim(),
+    evaluation: (parsed.evaluation as EvaluationRule['evaluation'] | null) ?? undefined,
+  };
 }
 
 function draftVersion(base: string): string {
@@ -195,7 +175,7 @@ export async function buildDraftsForChange(
   rules: EvaluationRule[],
   existing: RuleDraftProposal[],
   snapshot: LawSnapshot,
-  opts: { llmKey?: string; fetchImpl: typeof fetch; now: Date },
+  opts: { llm: boolean; fetchImpl: typeof fetch; now: Date },
 ): Promise<RuleDraftProposal[]> {
   if (change.changeType === 'REMOVED') return []; // 삭제 조문은 영향도 보고만 하고 자동 초안은 만들지 않는다.
   const drafts: RuleDraftProposal[] = [];
@@ -218,11 +198,11 @@ export async function buildDraftsForChange(
     let generatedBy: RuleDraftProposal['generatedBy'] = 'RULE_DIFF_ENGINE';
     let needsManualEdit = true;
 
-    if (opts.llmKey) {
-      const s = await suggestWithLlm(change, rule, opts.llmKey, opts.fetchImpl);
+    if (opts.llm) {
+      const s = await suggestWithLlm(change, rule, opts.fetchImpl);
       if (s) {
         summary = s.summary;
-        generatedBy = 'OPENAI_LLM';
+        generatedBy = 'CLAUDE_LLM';
         if (s.evaluation) {
           const candidate: EvaluationRule = { ...rule, status: 'DRAFT', evaluation: s.evaluation };
           if (validateRule(candidate).length === 0) {
@@ -305,7 +285,7 @@ export async function runLawSync(store: AuditPulseStore, opts: LawPipelineOption
   }
 
   const oc = process.env.LAW_API_OC?.trim();
-  const llmKey = process.env.OPENAI_API_KEY?.trim();
+  const llm = llmConfigured();
   const rules = store.getAllRules();
   const existingProposals = store.getProposals();
   const localBaselines = loadLocalMarkdownLaws();
@@ -358,7 +338,7 @@ export async function runLawSync(store: AuditPulseStore, opts: LawPipelineOption
         changeSets.push(set);
         for (const change of changes) {
           const drafts = await buildDraftsForChange(change, rules, [...existingProposals, ...generated], snapshot, {
-            llmKey,
+            llm,
             fetchImpl,
             now,
           });

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Check, FileText, FlaskConical, RefreshCw, Scale, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
+import { LawGapPanel } from './LawGapPanel';
+import { TemplatePanel } from './TemplatePanel';
 import type { EvaluationRule, LawBaseline, LawChangeSet, RuleDraftProposal } from '../types';
 
 interface LawRulesPanelProps {
@@ -248,6 +250,9 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
           {coverage.invalidRules.length > 0 && <div className="alert alert-error">스키마 검증 실패 규칙 {coverage.invalidRules.length}건</div>}
         </div>
       )}
+
+      <TemplatePanel />
+      <LawGapPanel />
 
       {/* 조문 변경 이력 / 영향도 리포트 */}
       {changeSets.length > 0 && (

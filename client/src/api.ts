@@ -7,6 +7,8 @@ import type {
   FactConflict,
   FactFieldDefinition,
   LawBaseline,
+  LawGapReport,
+  LlmSettings,
   LawChangeSet,
   OverrideReasonCode,
   PostureSnapshot,
@@ -164,6 +166,31 @@ export const api = {
       ruleAutomation: { auto: number; partial: number; manual: number };
       invalidRules: Array<{ ruleId: string; errors: string[] }>;
     }>('/api/v1/coverage'),
+  getLlmSettings: () => request<LlmSettings>('/api/v1/settings/llm'),
+  saveLlmSettings: (patch: Partial<LlmSettings>) =>
+    request<LlmSettings>('/api/v1/settings/llm', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  runLawGapAnalysis: () => request<LawGapReport>('/api/v1/analysis/law-gap', { method: 'POST' }),
+  getAnalysisReports: () => request<{ reports: LawGapReport[] }>('/api/v1/analysis/reports'),
+  downloadAnalysisMarkdown: (id: string) => api.downloadFile(`/api/v1/analysis/reports/${encodeURIComponent(id)}?format=md`, 'law-gap.md'),
+  getTemplates: () =>
+    request<{
+      templates: Array<{
+        lawId: string;
+        draft: { versionKey: string; generatedAt: string; articles: number; model: string } | null;
+        approved: { versionKey: string; approvedBy?: string; approvedAt?: string; articles: number } | null;
+      }>;
+    }>('/api/v1/templates'),
+  generateTemplates: () =>
+    request<{ results: Array<{ lawId: string; modelCalls: number; reusedArticles: number; generatedArticles: number; errors: string[] }> }>(
+      '/api/v1/templates/generate',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    ),
+  approveTemplate: (lawId: string) => request(`/api/v1/templates/${encodeURIComponent(lawId)}/approve`, { method: 'POST' }),
+  downloadChecklist: () => api.downloadFile('/api/v1/checklist?format=md', 'checklist.md'),
   getLawChanges: () => request<{ changeSets: LawChangeSet[] }>('/api/v1/laws/changes'),
   editProposal: (id: string, patch: Partial<EvaluationRule>) =>
     request<{ proposal: RuleDraftProposal }>(`/api/v1/laws/proposals/${id}`, {
@@ -213,8 +240,13 @@ export const api = {
   getSample: (name: 'aws-json' | 'infra-yaml') =>
     request<{ fileName: string; format: 'json' | 'yaml'; content: string }>(`/api/v1/samples/${name}`),
   /** 인증 헤더가 필요하므로 앵커 링크 대신 fetch → Blob 다운로드를 사용한다. */
-  downloadReport: async (evalId: string, format: 'pdf' | 'xlsx' | 'csv' | 'json' | 'md') => {
-    const res = await authedFetch(`/api/v1/reports/${encodeURIComponent(evalId)}?format=${format}`);
+  downloadReport: async (evalId: string, format: 'pdf' | 'xlsx' | 'csv' | 'json' | 'md') =>
+    api.downloadFile(`/api/v1/reports/${encodeURIComponent(evalId)}?format=${format}`, `report.${format}`),
+  /** 심사 제출 자료(운영현황·명세서·기준별 이행 증적) */
+  downloadCertification: async (format: 'xlsx' | 'md') =>
+    api.downloadFile(`/api/v1/certification/package?format=${format}`, `certification.${format}`),
+  downloadFile: async (url: string, fallbackName: string) => {
+    const res = await authedFetch(url);
     if (!res.ok) throw new Error(`리포트 다운로드 실패 (${res.status})`);
     const disposition = res.headers.get('Content-Disposition') ?? '';
     const m = /filename="?([^";]+)"?/.exec(disposition);
@@ -222,7 +254,7 @@ export const api = {
     const href = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = href;
-    a.download = m?.[1] ?? `report.${format}`;
+    a.download = m?.[1] ?? fallbackName;
     document.body.appendChild(a);
     a.click();
     a.remove();

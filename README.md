@@ -63,11 +63,21 @@ npm test
 - `CONTINUOUS_INTERVAL_SECONDS`: 상시 자동 분석 주기(초, 기본 `300`)
 - `LAW_API_OC`: 국가법령정보센터 Open API 인증키 (PIPA·ICNA 조문을 API로 수집, 실패 시 지수 백오프 후 로컬 Markdown 폴백. 미설정 시 로컬 Markdown만 사용)
 - `LAW_SYNC_INTERVAL_HOURS`: 법령 자동 수집 주기(기본 24, 0이면 비활성)
-- `OPENAI_API_KEY`: 설정 시 조문 변경 요약·규칙 조건 제안에 사용. 공개 법령 조문과 규칙 정의만 전송하며 회사 현황은 보내지 않음. 제안은 스키마 검증을 통과해야 반영되고 승인은 항상 사람이 함
+- `ANTHROPIC_API_KEY`: Claude API 키. 설정 시 조문 변경 요약·규칙 조건 제안에 사용(`LAW_LLM_MODEL`로 모델 변경, 기본 `claude-opus-5-5`). 저장소 루트 `.env`에 두면 서버가 읽는다(Git 제외). 공개 법령 조문과 규칙 정의만 전송하며 회사 현황은 보내지 않음. 제안은 스키마 검증을 통과해야 반영되고 승인은 항상 사람이 함
+
+### 법령·현황 대조 분석 (Claude API)
+제품 화면(법령 탭)의 "법령·현황 대조 분석"에서 설정하고 실행한다. API 키는 `.env`의 `ANTHROPIC_API_KEY`로만 받으며 화면·API에 노출되지 않는다. 설정(`GET/PUT /api/v1/settings/llm`, 변경은 SYSTEM_ADMIN): 사용 여부, 모델(기본 `claude-opus-5-5`), 추론 강도, **회사 현황 전송 허용(기본 꺼짐)**. 허용하면 설정값·엔진 판정 결과가 Claude API로 전송된다(회사명·증적 파일·개인정보 제외). 결과는 조문별 부합 여부·차이·체크포인트이며 Markdown으로 내려받을 수 있다. 최종 판정은 규칙 엔진이고 AI 결과는 참고용이다.
+
+### 감사 로그 내보내기와 출처 요약
+- 감사 로그는 DB뿐 아니라 JSON Lines 파일(`AUDIT_LOG_EXPORT=file`이 기본, `<data>/logs/audit.jsonl`)로도 남는다. 각 줄은 이전 줄 해시에 연결되어, 수정·삭제하면 `GET /api/v1/audit-logs/verify`가 탐지한다. 회사의 로그 수집기가 이 파일을 외부 보관소로 가져가게 하면 서버 관리자가 지워도 기록이 남는다. 해시 체인은 변조 탐지용이므로 외부 수집분과의 대조를 함께 하라.
+- 리포트(진단 PDF·Excel·MD·JSON, 심사 제출 자료, 체크리스트, 법령 대조 분석)에는 **출처 요약**이 들어간다: 평가 ID, 현황 스냅샷 ID, 평가 입력 해시, 결과 해시, 규칙셋·법령 기준 버전, 법령 스냅샷과 승인 템플릿 버전. 입력 해시는 평가 시점에 기록되므로 이전 버전에서 만든 평가에는 없다.
+
+### 법령 점검 템플릿 (여러 회사 공용)
+`templates/<lawId>.draft|approved.json`에 회사와 무관한 조문별 요구사항·체크포인트를 둔다. `POST /templates/generate`가 Claude로 만들되(공개 법령·규칙 정의만 전송) 조문 해시가 같으면 재생성하지 않고, 사람이 `POST /templates/:lawId/approve`로 승인하면 승인본이 된다. 회사별 체크리스트(`GET /checklist?format=json|md`)는 승인본에 규칙 엔진 판정을 채워 만들며 LLM을 호출하지 않는다. 템플릿 경로는 `AUDITPULSE_TEMPLATES_DIR`. 회사 데이터는 서버 데이터 디렉터리(`data/`)에만 있어 회사마다 따로 설치하는 방식에 맞고, 데이터 디렉터리를 회사별로 나누면 한 서버 다중 회사로도 확장할 수 있다. 법령-현황 대조 분석은 같은 입력이면 이전 결과를 재사용하고, 누적 토큰 사용량은 `GET /settings/llm`의 `usage`로 확인한다.
 
 ### 법령 파이프라인
 `laws/*.md`(또는 Open API) → 조문 파싱 → 조문 스냅샷 버전 저장 → 조문 단위 Diff(신설·개정·삭제) → 영향 규칙 식별(규칙 `lawReferences` + 문서의 연계 주석) → 규칙 초안(PENDING). 평가 조건을 자동 도출하지 못한 초안은 `PATCH /laws/proposals/:id`로 편집·검증한 뒤에만 승인할 수 있다. 변경 이력은 `GET /laws/changes`.
 
 ### 통제항목 커버리지
 공식 통제항목 목록을 `docs/ismsp-controls.csv`(`code,name,domain`)로 두면 `GET /coverage`가 규칙 연결률·자동수집 분류·마스터에 없는 코드(`TBD` 포함)를 보고한다. 목록이 없으면 코드 검증은 수행하지 않는다.
-- `OPENAI_API_KEY`: 법령 Diff 요약 보조용 LLM 키 (공개 법령 텍스트만 전송, 사내 현황·증적 미전송)
+- `ANTHROPIC_API_KEY`: 법령 Diff 요약 보조용 Claude API 키 (공개 법령 텍스트만 전송, 사내 현황·증적 미전송)

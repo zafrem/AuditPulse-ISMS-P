@@ -316,3 +316,37 @@ export interface LawChangeSet {
   toVersion: string;
   changes: LawChange[];
 }
+
+export interface LlmSettings {
+  enabled: boolean;
+  model: string;
+  effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  allowCompanyData: boolean;
+  apiKeyConfigured: boolean;
+  usage?: { calls: number; inputTokens: number; outputTokens: number; cacheReadTokens: number };
+}
+
+export interface ArticleAnalysis {
+  lawId: string;
+  articleNo: string;
+  title: string;
+  requirementSummary: string;
+  assessment: 'CONSISTENT' | 'GAP' | 'UNCLEAR';
+  evidenceFacts: string[];
+  gaps: string[];
+  checkpoints: Array<{ text: string; priority: 'HIGH' | 'MEDIUM' | 'LOW' }>;
+  relatedRuleIds: string[];
+  engineStatuses: Record<string, string>;
+}
+
+export interface LawGapReport {
+  id: string;
+  createdAt: string;
+  evaluationId: string;
+  model: string;
+  lawsAnalyzed: string[];
+  articles: ArticleAnalysis[];
+  errors: string[];
+  cachedArticles?: number;
+  notice: string;
+}

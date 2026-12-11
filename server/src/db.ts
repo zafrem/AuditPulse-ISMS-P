@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_DATA_DIR } from './paths.js';
+import { AuditExporter } from './auditExport.js';
 import { createInitialPostureSnapshot } from './engine/schema.js';
 import { INITIAL_RULES, INITIAL_RULESET_VERSION } from './engine/rules.js';
 import { INITIAL_LAW_BASELINES } from './engine/lawSync.js';
@@ -19,14 +20,17 @@ import type {
 } from './types.js';
 import type { LawSnapshot } from './engine/lawParser.js';
 import type { LawChangeSet } from './engine/lawDiff.js';
+import type { LawGapReport } from './engine/lawGapAnalysis.js';
 
 export class AuditPulseStore {
   private db: DatabaseSync;
   public readonly dataDir: string;
+  private readonly auditExporter: AuditExporter;
   public readonly evidenceDir: string;
 
   constructor(dataDir?: string) {
     this.dataDir = dataDir ?? DEFAULT_DATA_DIR;
+    this.auditExporter = new AuditExporter(this.dataDir);
     this.evidenceDir = path.join(this.dataDir, 'evidences');
     fs.mkdirSync(this.evidenceDir, { recursive: true });
 
@@ -123,6 +127,18 @@ export class AuditPulseStore {
         id TEXT PRIMARY KEY,
         law_id TEXT NOT NULL,
         detected_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS llm_cache (
+        key TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS analysis_reports (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
         payload_json TEXT NOT NULL
       );
 
@@ -284,6 +300,37 @@ export class AuditPulseStore {
     return rows.map((r) => JSON.parse(r.payload_json) as LawChangeSet);
   }
 
+  getLlmCache<T>(key: string): T | null {
+    const row = this.db.prepare('SELECT payload_json FROM llm_cache WHERE key = ?').get(key) as { payload_json: string } | undefined;
+    return row ? (JSON.parse(row.payload_json) as T) : null;
+  }
+
+  setLlmCache(key: string, value: unknown): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO llm_cache (key, created_at, payload_json) VALUES (?, ?, ?)')
+      .run(key, new Date().toISOString(), JSON.stringify(value));
+  }
+
+  saveAnalysisReport(report: LawGapReport): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO analysis_reports (id, created_at, payload_json) VALUES (?, ?, ?)')
+      .run(report.id, report.createdAt, JSON.stringify(report));
+  }
+
+  listAnalysisReports(limit = 20): LawGapReport[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM analysis_reports ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as LawGapReport);
+  }
+
+  getAnalysisReport(id: string): LawGapReport | null {
+    const row = this.db.prepare('SELECT payload_json FROM analysis_reports WHERE id = ?').get(id) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as LawGapReport) : null;
+  }
+
   getProposals(): RuleDraftProposal[] {
     const rows = this.db.prepare('SELECT payload_json FROM rule_proposals ORDER BY created_at DESC').all() as Array<{
       payload_json: string;
@@ -362,9 +409,15 @@ export class AuditPulseStore {
   }
 
   addAuditLog(actor: string, action: string, target: string, detail: string): void {
-    this.db
+    const timestamp = new Date().toISOString();
+    const result = this.db
       .prepare('INSERT INTO audit_logs (timestamp, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-      .run(new Date().toISOString(), actor, action, target, detail);
+      .run(timestamp, actor, action, target, detail);
+    this.auditExporter.write({ id: Number(result.lastInsertRowid), timestamp, actor, action, target, detail });
+  }
+
+  getAuditExportInfo(): { mode: 'file' | 'stdout' | 'off'; file: string } {
+    return this.auditExporter.getInfo();
   }
 
   getAuditLogs(limit = 100): AuditLogEntry[] {

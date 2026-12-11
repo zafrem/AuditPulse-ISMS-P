@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { canonicalJson, sha256Hex } from './hash.js';
 import { describeAge, isStaleFact } from './freshness.js';
 import { isOverrideActive } from './merge.js';
 import type {
@@ -358,6 +359,14 @@ export function runDeterministicEvaluation(params: {
   const referenceDate = params.referenceDate ?? new Date();
   const activeRules = params.rules.filter((r) => r.status === 'ACTIVE');
   const results = activeRules.map((rule) => evaluateRule(rule, params.posture, referenceDate));
+  // 평가 입력의 해시: 현황 팩트(값·출처·수집 시각), 증적 해시, 규칙 ID·버전. 리포트 출처 추적에 쓴다.
+  const inputHash = sha256Hex(
+    canonicalJson({
+      facts: params.posture.facts,
+      evidences: Object.fromEntries(Object.entries(params.posture.evidences ?? {}).map(([k, v]) => [k, v.sha256])),
+      rules: activeRules.map((r) => `${r.ruleId}@${r.version}`),
+    }),
+  );
 
   const domainSummaries: DomainSummary[] = ALL_DOMAINS.map((domain) => {
     const items = results.filter((r) => r.domain === domain);
@@ -415,6 +424,7 @@ export function runDeterministicEvaluation(params: {
     executedAt: referenceDate.toISOString(),
     companyName: params.posture.companyName,
     postureSnapshotId: params.posture.id,
+    inputHash,
     rulesetVersion: params.rulesetVersion,
     lawBaselineVersion: params.lawBaselineVersion,
     summary: {

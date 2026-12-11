@@ -1,18 +1,20 @@
 import type { EvaluationRun, LawBaseline } from '../types.js';
+import { provenanceLines, type Provenance } from '../engine/provenance.js';
 
-export function generateJsonReport(evaluation: EvaluationRun, lawBaselines: LawBaseline[]): string {
+export function generateJsonReport(evaluation: EvaluationRun, lawBaselines: LawBaseline[], provenance?: Provenance): string {
   const payload = {
     reportSchemaVersion: '1.0.0',
     generatedAt: new Date().toISOString(),
     disclaimer:
       '본 리포트는 정형화된 현황 데이터와 등록된 법령 규칙을 기반으로 자동 산출된 내부 자체 점검 자료이며, 법률 자문 또는 공인 인증심사 결과를 대체하지 않습니다.',
+    provenance,
     lawBaselines,
     evaluation,
   };
   return JSON.stringify(payload, null, 2);
 }
 
-export function generateMarkdownReport(evaluation: EvaluationRun, lawBaselines: LawBaseline[]): string {
+export function generateMarkdownReport(evaluation: EvaluationRun, lawBaselines: LawBaseline[], provenance?: Provenance): string {
   const { summary } = evaluation;
   const lines: string[] = [];
 
@@ -24,6 +26,11 @@ export function generateMarkdownReport(evaluation: EvaluationRun, lawBaselines: 
   lines.push(`- **트리거**: ${evaluation.trigger}`);
   lines.push(`- **규칙셋 / 법령 기준**: \`${evaluation.rulesetVersion}\` / \`${evaluation.lawBaselineVersion}\``);
   lines.push('');
+  if (provenance) {
+    lines.push('> **출처 요약**');
+    for (const l of provenanceLines(provenance)) lines.push(`> - ${l}`);
+    lines.push('');
+  }
   lines.push(`## 1. 종합 요약`);
   lines.push('');
   lines.push(`| 지표 | 결과 |`);
