@@ -416,6 +416,11 @@ export class AuditPulseStore {
     this.auditExporter.write({ id: Number(result.lastInsertRowid), timestamp, actor, action, target, detail });
   }
 
+  getLastAuditLogId(): number {
+    const row = this.db.prepare('SELECT MAX(id) AS id FROM audit_logs').get() as { id: number | null };
+    return row.id ?? 0;
+  }
+
   getAuditExportInfo(): { mode: 'file' | 'stdout' | 'off'; file: string } {
     return this.auditExporter.getInfo();
   }

@@ -726,13 +726,20 @@ export function createApiRouter(
   router.get('/audit-logs/verify', authorize(...AUDIT_READ_ROLES), (req, res) => {
     const info = store.getAuditExportInfo();
     if (info.mode !== 'file') {
-      res.json({ mode: info.mode, verified: false, message: '파일 내보내기가 켜져 있지 않아 검증할 수 없습니다(AUDIT_LOG_EXPORT=file).' });
+      res.json({ mode: info.mode, checked: false, message: '파일 내보내기가 켜져 있지 않아 검증할 수 없습니다(AUDIT_LOG_EXPORT=file).' });
       return;
     }
     try {
-      res.json({ mode: info.mode, file: info.file, verified: true, ...verifyAuditExport(info.file) });
+      const result = verifyAuditExport(info.file);
+      const dbLast = store.getLastAuditLogId();
+      // 체인이 온전해도 끝부분이 잘렸을 수 있으므로 DB의 마지막 로그와 대조한다
+      if (result.ok && (result.lastId ?? 0) < dbLast) {
+        res.json({ mode: info.mode, file: info.file, checked: true, ...result, ok: false, reason: `DB의 마지막 감사 로그(id ${dbLast})가 파일에 없음(끝부분 삭제 또는 내보내기 중단 기간)` });
+        return;
+      }
+      res.json({ mode: info.mode, file: info.file, checked: true, ...result });
     } catch {
-      res.json({ mode: info.mode, file: info.file, verified: false, message: '내보내기 파일이 아직 없습니다.' });
+      res.json({ mode: info.mode, file: info.file, checked: false, message: '내보내기 파일이 아직 없습니다.' });
     }
   });
 

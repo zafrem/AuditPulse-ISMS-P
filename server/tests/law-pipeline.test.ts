@@ -545,6 +545,17 @@ test('감사 로그 JSON 내보내기: 해시 체인, 재시작 후 이어쓰기
     again.addAuditLog('carol', 'TEST_C', 't3', '재시작 후');
     assert.equal(verifyAuditExport(file).ok, true);
 
+    // 줄 중간에서 끊긴 쓰기 뒤에도 새 기록이 깨진 줄에 붙지 않는다
+    fs.appendFileSync(file, '{"seq":99,');
+    const afterCrash = new AuditPulseStore(tmp);
+    afterCrash.addAuditLog('dave', 'TEST_D', 't4', '끊긴 줄 이후');
+    const crashed = verifyAuditExport(file);
+    assert.equal(crashed.ok, false, '깨진 줄은 탐지된다');
+    assert.ok(fs.readFileSync(file, 'utf-8').trim().split('\n').pop()!.includes('TEST_D'));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').split('\n').filter((l) => !l.startsWith('{"seq":99,')).join('\n'));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').trim().split('\n').slice(0, -1).join('\n') + '\n');
+    assert.equal(verifyAuditExport(file).ok, true);
+
     // 내용 수정 탐지
     const original = fs.readFileSync(file, 'utf-8');
     fs.writeFileSync(file, original.replace('두 번째', '조작됨'));

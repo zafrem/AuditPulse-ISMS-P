@@ -77,6 +77,20 @@ export class AuditExporter {
     }
   }
 
+  private needsNewline(): boolean {
+    if (!fs.existsSync(this.file)) return false;
+    const fd = fs.openSync(this.file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size === 0) return false;
+      const b = Buffer.alloc(1);
+      fs.readSync(fd, b, 0, 1, size - 1);
+      return b[0] !== 0x0a;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   private warn(msg: string): void {
     if (this.warned) return;
     this.warned = true;
@@ -93,6 +107,8 @@ export class AuditExporter {
       if (this.mode === 'stdout') process.stdout.write(`${line}`);
       else {
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
+        // 이전 쓰기가 줄 중간에서 끊겼다면 줄바꿈을 먼저 넣어 새 기록이 깨진 줄에 붙지 않게 한다
+        if (this.needsNewline()) fs.appendFileSync(this.file, '\n', 'utf-8');
         fs.appendFileSync(this.file, line, 'utf-8');
       }
       this.seq = record.seq;
@@ -109,6 +125,8 @@ export interface AuditVerifyResult {
   /** 문제가 처음 발견된 줄 번호(1부터) */
   brokenAtLine?: number;
   reason?: string;
+  /** 마지막 줄이 담고 있는 DB 감사 로그 id (DB와 끝부분 대조용) */
+  lastId?: number;
 }
 
 /** 내보낸 파일의 해시 체인을 검증한다. 수정(해시 불일치)·삭제·순서 변경(연결 불일치)을 탐지한다. */
@@ -116,6 +134,7 @@ export function verifyAuditExport(file: string): AuditVerifyResult {
   const lines = fs.readFileSync(file, 'utf-8').split('\n').filter((l) => l.trim());
   let prev = GENESIS_HASH;
   let seq = 0;
+  let lastId: number | undefined;
   for (let i = 0; i < lines.length; i += 1) {
     let rec: AuditExportRecord;
     try {
@@ -129,6 +148,7 @@ export function verifyAuditExport(file: string): AuditVerifyResult {
     if (hashOf(prev, body) !== hash) return { ok: false, lines: lines.length, brokenAtLine: i + 1, reason: '내용이 변경됨(해시 불일치)' };
     prev = hash;
     seq = rec.seq;
+    lastId = rec.id;
   }
-  return { ok: true, lines: lines.length };
+  return { ok: true, lines: lines.length, lastId };
 }
