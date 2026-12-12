@@ -153,21 +153,23 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
 
   return (
     <div className="stack-lg">
-      {/* 자동 수집 / 설정 파일 임포트 패널 */}
-      <div className="card automation-panel">
+      {/* 자동 수집 / 설정 파일 임포트 히어로 패널 */}
+      <div className="hero-card section-header" style={{ marginBottom: 0 }}>
         <div>
-          <h3 className="card-title">자동 수집 및 인프라 설정 임포트 (자유 서술 배제 · 정형 스키마 강제)</h3>
-          <p className="text-sm text-muted">
+          <h3 className="card-title" style={{ color: '#ffffff' }}>
+            자동 수집 및 인프라 설정 임포트 (자유 서술 배제 · 정형 스키마 강제)
+          </h3>
+          <p className="text-sm text-muted" style={{ margin: 0 }}>
             인터뷰나 자유 텍스트 없이, 클라우드 API 커넥터 또는 JSON/YAML 설정 파일로 기술적 통제값을 일괄 수집하고
             즉시 재평가합니다.
           </p>
         </div>
         <div className="automation-actions">
           <button className="btn btn-primary" onClick={handleCloudSync} disabled={busy}>
-            <CloudDownload size={16} /> AWS 커넥터 자동 수집 (Mock)
+            <CloudDownload size={15} /> AWS 커넥터 수집 (Mock)
           </button>
-          <label className="btn btn-outline file-btn">
-            <Upload size={16} /> JSON / YAML 설정 업로드
+          <label className="btn btn-ghost-dark file-btn">
+            <Upload size={15} /> JSON / YAML 업로드
             <input
               type="file"
               accept=".json,.yaml,.yml"
@@ -179,11 +181,11 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
               }}
             />
           </label>
-          <button className="btn btn-outline" onClick={() => handleSampleImport('aws-json')} disabled={busy}>
-            <FileCode size={16} /> 샘플 AWS JSON 적용
+          <button className="btn btn-ghost-dark" onClick={() => handleSampleImport('aws-json')} disabled={busy}>
+            <FileCode size={15} /> 샘플 AWS JSON
           </button>
-          <button className="btn btn-outline" onClick={() => handleSampleImport('infra-yaml')} disabled={busy}>
-            <FileCode size={16} /> 샘플 YAML 적용
+          <button className="btn btn-ghost-dark" onClick={() => handleSampleImport('infra-yaml')} disabled={busy}>
+            <FileCode size={15} /> 샘플 YAML
           </button>
         </div>
       </div>

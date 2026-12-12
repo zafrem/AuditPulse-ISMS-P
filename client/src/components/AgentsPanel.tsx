@@ -52,30 +52,34 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
 
   return (
     <div className="stack-lg">
-      {/* Agent Manager 헤더 */}
-      <div className="card section-header">
+      {/* gRPC Agent Manager 히어로 바 */}
+      <div className="hero-card section-header" style={{ marginBottom: 0 }}>
         <div>
-          <h3 className="card-title">
-            <Radio size={18} className="pulse-green" /> gRPC Agent Manager (<code>{data?.protoPackage ?? 'auditpulse.agent.v1.AgentManager'}</code>)
+          <h3 className="card-title" style={{ color: '#ffffff' }}>
+            <Radio size={18} className="pulse-green" /> gRPC Agent Manager{' '}
+            <code>{data?.protoPackage ?? 'auditpulse.agent.v1.AgentManager'}</code>
           </h3>
-          <p className="text-sm text-muted">
-            수신 포트: <code>0.0.0.0:{data?.grpcPort ?? 50051}</code> · 등록 에이전트 <strong>{agents.length}대</strong>{' '}
-            (온라인 {onlineCount} / 오프라인 {offlineCount}) · 자유 입력 없이 Protobuf <code>oneof typed_value</code>로만
-            수집합니다.
+          <p className="text-sm text-muted" style={{ margin: '4px 0 0' }}>
+            수신 포트 <code>0.0.0.0:{data?.grpcPort ?? 50051}</code> · 등록 에이전트{' '}
+            <strong style={{ color: '#fff' }} className="tabular">
+              {agents.length}대
+            </strong>{' '}
+            (온라인 {onlineCount} · 오프라인 {offlineCount}) · 개인정보 원문 없이 Protobuf <code>oneof</code> 정형
+            설정만 수신
           </p>
-          <p className="text-xs text-muted" style={{ margin: '4px 0 0' }}>
-            실행 예시: <code>npm run agents:once</code> (3개 에이전트 일괄 1회 수집) 또는 <code>npm run agents</code>{' '}
-            (상시 연결 모드)
+          <p className="text-xs text-muted" style={{ margin: '6px 0 0' }}>
+            터미널 실행: <code>npm run agents:once</code> (1회 일괄 수집) · <code>npm run agents</code> (상시 연결
+            모드)
           </p>
         </div>
-        <button className="btn btn-outline" onClick={onRefresh}>
+        <button className="btn btn-ghost-dark" onClick={onRefresh}>
           <RefreshCw size={15} /> 새로고침
         </button>
       </div>
 
       {notice && <div className="alert alert-success">{notice}</div>}
 
-      {/* 등록된 분산 에이전트 목록 */}
+      {/* 분산 에이전트 노드 카드 그리드 */}
       <div className="card">
         <h3 className="card-title">
           <Server size={16} /> 등록된 분산 Collector Agent ({agents.length}대)
@@ -88,63 +92,53 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
             전송합니다.
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>상태</th>
-                  <th>에이전트 / 호스트</th>
-                  <th>유형 / 존</th>
-                  <th>수집기 (Capabilities)</th>
-                  <th>최근 Heartbeat / 보고</th>
-                  <th>원격 제어</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agents.map((a) => {
-                  const isOffline = a.healthState === 'AGENT_HEALTH_STATE_OFFLINE';
-                  return (
-                    <tr key={a.agentId}>
-                      <td>
-                        <span className={`badge ${isOffline ? 'badge-fail' : 'badge-pass'}`}>
-                          {isOffline ? 'OFFLINE' : 'ONLINE'}
-                        </span>
-                      </td>
-                      <td>
-                        <strong>{a.displayName}</strong>
-                        <div className="text-xs text-muted">
-                          <code>{a.hostIdentifier}</code> · ID: <code>{a.agentId}</code>
-                        </div>
-                      </td>
-                      <td>
-                        <div>{TYPE_LABELS[a.agentType] ?? a.agentType}</div>
-                        <span className="source-chip">{ZONE_LABELS[a.networkZone] ?? a.networkZone}</span>
-                      </td>
-                      <td>
-                        <div className="checkbox-group">
-                          {a.capabilities.map((c) => (
-                            <code key={c}>{c}</code>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="text-xs">
-                        <div>HB: {a.lastHeartbeatAt.slice(0, 19).replace('T', ' ')}</div>
-                        <div>보고: {a.lastReportAt ? a.lastReportAt.slice(0, 19).replace('T', ' ') : '-'}</div>
-                      </td>
-                      <td>
-                        <button
-                          className="btn btn-xs btn-primary"
-                          disabled={busyId === a.agentId}
-                          onClick={() => handleCollectNow(a.agentId, a.displayName)}
-                        >
-                          <Send size={12} /> 즉시 수집
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="agent-card-grid" style={{ marginTop: 12 }}>
+            {agents.map((a) => {
+              const isOffline = a.healthState === 'AGENT_HEALTH_STATE_OFFLINE';
+              return (
+                <div key={a.agentId} className="agent-node-card">
+                  <div className="agent-node-top">
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className={`live-dot ${isOffline ? 'danger' : 'pulse'}`} />
+                        <strong style={{ fontSize: 14.5 }}>{a.displayName}</strong>
+                      </div>
+                      <div className="text-xs text-muted" style={{ marginTop: 4 }}>
+                        <code>{a.hostIdentifier}</code> · {a.osName}
+                      </div>
+                    </div>
+                    <span className={`badge ${isOffline ? 'badge-fail' : 'badge-pass'}`}>
+                      {isOffline ? 'OFFLINE' : 'ONLINE'}
+                    </span>
+                  </div>
+
+                  <div className="agent-node-meta">
+                    <span className="source-chip">{TYPE_LABELS[a.agentType] ?? a.agentType}</span>
+                    <span className="badge badge-na">{ZONE_LABELS[a.networkZone] ?? a.networkZone}</span>
+                  </div>
+
+                  <div className="checkbox-group">
+                    {a.capabilities.map((c) => (
+                      <code key={c}>{c}</code>
+                    ))}
+                  </div>
+
+                  <div className="agent-node-footer">
+                    <div className="text-xs text-muted tabular">
+                      <div>HB: {a.lastHeartbeatAt.slice(0, 19).replace('T', ' ')}</div>
+                      <div>보고: {a.lastReportAt ? a.lastReportAt.slice(0, 19).replace('T', ' ') : '-'}</div>
+                    </div>
+                    <button
+                      className="btn btn-xs btn-primary"
+                      disabled={busyId === a.agentId}
+                      onClick={() => handleCollectNow(a.agentId, a.displayName)}
+                    >
+                      <Send size={12} /> 즉시 수집
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -155,12 +149,12 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
           <Cpu size={16} /> 멀티 에이전트 보수적 집계 현황 (Worst-Case Aggregation ·{' '}
           {data?.aggregatedFacts.length ?? 0}개 항목)
         </h3>
-        <p className="text-sm text-muted">
+        <p className="text-sm text-muted" style={{ marginTop: 0 }}>
           동일 <code>fact_key</code>가 여러 에이전트에서 수집되면 보수적 기준(AND / MIN / MAX / 최저 보안등급 / 교집합)으로
           집계해 중앙 평가 엔진에 자동 반영합니다.
         </p>
 
-        {(!data || data.aggregatedFacts.length === 0) ? (
+        {!data || data.aggregatedFacts.length === 0 ? (
           <div className="text-sm text-muted">에이전트로부터 수집된 팩트가 아직 없습니다.</div>
         ) : (
           <div className="table-wrap">
@@ -184,16 +178,16 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
                       <span className="source-chip">{agg.aggregationMode}</span>
                     </td>
                     <td>
-                      <strong>{JSON.stringify(agg.aggregatedValue)}</strong>
+                      <strong className="tabular">{JSON.stringify(agg.aggregatedValue)}</strong>
                     </td>
-                    <td>{agg.contributingCount}대</td>
-                    <td className="text-xs">
+                    <td className="tabular">{agg.contributingCount}대</td>
+                    <td className="text-xs" style={{ minWidth: 260, wordBreak: 'break-all' }}>
                       {agg.weakestAgents.map((w, idx) => (
                         <div key={idx} style={{ marginBottom: 4 }}>
                           <strong>{w.displayName}</strong> (<code>{w.targetResource}</code>) ={' '}
                           <code>{JSON.stringify(w.value)}</code>
                           {w.evidenceSha256 && (
-                            <span className="text-muted"> · sha256:{w.evidenceSha256.slice(0, 10)}</span>
+                            <span className="text-muted"> · sha256:{w.evidenceSha256.slice(0, 8)}</span>
                           )}
                         </div>
                       ))}
@@ -209,7 +203,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
       {/* 최근 Protobuf ReportFacts 수신 이력 */}
       <div className="card">
         <h3 className="card-title">최근 Protobuf ReportFacts 수신 이력 ({data?.recentReports.length ?? 0}건)</h3>
-        {(!data || data.recentReports.length === 0) ? (
+        {!data || data.recentReports.length === 0 ? (
           <div className="text-sm text-muted">수신 이력이 없습니다.</div>
         ) : (
           <div className="table-wrap">
@@ -230,7 +224,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ data, onRefresh }) => 
                       <code>{r.reportId}</code>
                     </td>
                     <td>{r.displayName}</td>
-                    <td className="text-sm">{r.reportedAt.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="text-sm tabular">{r.reportedAt.slice(0, 19).replace('T', ' ')}</td>
                     <td>
                       <span className="badge badge-pass">수용 {r.acceptedCount}</span>{' '}
                       {r.rejectedCount > 0 && <span className="badge badge-fail">거부 {r.rejectedCount}</span>}

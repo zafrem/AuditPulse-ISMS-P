@@ -9,6 +9,7 @@ import {
   FileText,
   Play,
   ShieldAlert,
+  TrendingUp,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
@@ -24,12 +25,88 @@ interface DashboardProps {
 }
 
 const STATUS_BADGE: Record<RuleEvaluationItem['status'], { label: string; cls: string }> = {
-  PASS: { label: '충족 (PASS)', cls: 'badge-pass' },
-  WARN: { label: '만료임박 (WARN)', cls: 'badge-warn' },
+  PASS: { label: '충족', cls: 'badge-pass' },
+  WARN: { label: '만료임박', cls: 'badge-warn' },
   PARTIAL: { label: '부분충족', cls: 'badge-partial' },
-  FAIL: { label: '미충족 (FAIL)', cls: 'badge-fail' },
+  FAIL: { label: '미충족', cls: 'badge-fail' },
   'N/A': { label: '해당없음', cls: 'badge-na' },
-  UNKNOWN: { label: '판정불가 (입력필요)', cls: 'badge-unknown' },
+  UNKNOWN: { label: '판정불가', cls: 'badge-unknown' },
+};
+
+const ComplianceGauge: React.FC<{ rate: number }> = ({ rate }) => {
+  const r = 70;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (Math.max(0, Math.min(100, rate)) / 100) * circ;
+  const strokeColor = rate >= 85 ? '#10b981' : rate >= 65 ? '#f59e0b' : '#ef4444';
+
+  return (
+    <div className="gauge-ring-wrap">
+      <svg width="176" height="176" viewBox="0 0 176 176">
+        <circle cx="88" cy="88" r={r} fill="none" stroke="#e2e8f0" strokeWidth="14" />
+        <circle
+          cx="88"
+          cy="88"
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="14"
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+          transform="rotate(-90 88 88)"
+          style={{ transition: 'stroke-dashoffset 0.55s ease, stroke 0.3s ease' }}
+        />
+      </svg>
+      <div className="gauge-center">
+        <span className="gauge-pct tabular" style={{ color: strokeColor }}>
+          {rate}%
+        </span>
+        <span className="gauge-label">ISMS-P 준수율</span>
+      </div>
+    </div>
+  );
+};
+
+const TrendSparkline: React.FC<{ history: EvaluationHistoryItem[] }> = ({ history }) => {
+  const ordered = [...history].slice(0, 12).reverse();
+  if (ordered.length < 2) {
+    return (
+      <div className="text-xs text-muted" style={{ padding: '20px 0' }}>
+        평가가 2회 이상 누적되면 준수율 변화 추이 그래프가 표시됩니다.
+      </div>
+    );
+  }
+
+  const w = 420;
+  const h = 76;
+  const padX = 12;
+  const padY = 10;
+  const points = ordered.map((item, idx) => {
+    const x = padX + (idx / (ordered.length - 1)) * (w - padX * 2);
+    const y = h - padY - (item.complianceRate / 100) * (h - padY * 2);
+    return { x, y, rate: item.complianceRate };
+  });
+
+  const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${h} L ${points[0].x.toFixed(1)} ${h} Z`;
+
+  return (
+    <svg className="sparkline-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#2563eb" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#2563eb" stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <line x1={padX} y1={h * 0.25} x2={w - padX} y2={h * 0.25} stroke="#e2e8f0" strokeDasharray="3 3" />
+      <line x1={padX} y1={h * 0.65} x2={w - padX} y2={h * 0.65} stroke="#e2e8f0" strokeDasharray="3 3" />
+      <path d={areaPath} fill="url(#trendGrad)" />
+      <path d={linePath} fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      {points.map((p, i) => (
+        <circle key={i} cx={p.x} cy={p.y} r="3.5" fill="#ffffff" stroke="#2563eb" strokeWidth="2" />
+      ))}
+    </svg>
+  );
 };
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -72,14 +149,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="stack-lg">
-      {/* 상단 상시 모니터링 & 원클릭 리포트 바 */}
-      <div className="card control-bar">
+      {/* 상단 상시 모니터링 & 5종 리포트 툴바 */}
+      <div className="control-bar">
         <div className="control-bar-left">
           <div className="monitor-pill">
-            <Activity size={16} className={scheduler?.enabled ? 'pulse-green' : 'text-muted'} />
+            <span className={`live-dot ${scheduler?.enabled ? 'pulse' : 'off'}`} />
+            <Activity size={14} className={scheduler?.enabled ? 'pulse-green' : 'text-muted'} />
             <span>
-              상시 자동 분석:{' '}
-              <strong>{scheduler?.enabled ? `활성 (매 ${scheduler.intervalSeconds}초)` : '일시중지'}</strong>
+              상시 분석:{' '}
+              <strong className="tabular">
+                {scheduler?.enabled ? `활성 (매 ${scheduler.intervalSeconds}초)` : '일시중지'}
+              </strong>
             </span>
           </div>
           {scheduler && (
@@ -88,7 +168,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 className="btn btn-sm btn-outline"
                 onClick={() => onUpdateScheduler({ enabled: !scheduler.enabled })}
               >
-                {scheduler.enabled ? '일시중지' : '상시 감시 시작'}
+                {scheduler.enabled ? '일시중지' : '감시 시작'}
               </button>
               <select
                 className="select-sm"
@@ -108,7 +188,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
 
         <div className="report-bar">
-          <span className="report-label">리포트 즉시 추출:</span>
+          <span className="report-label">리포트 추출:</span>
           <button type="button" className="btn btn-sm btn-report" onClick={() => void api.downloadReport(evaluation.id, 'pdf')}>
             <FileText size={14} /> PDF
           </button>
@@ -119,129 +199,170 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <Download size={14} /> CSV
           </button>
           <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'md')}>
-            <Download size={14} /> Markdown
+            <Download size={14} /> MD
           </button>
           <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadReport(evaluation.id, 'json')}>
             <Download size={14} /> JSON
           </button>
-          <span className="report-label">심사 제출 자료:</span>
+          <span className="report-label" style={{ marginLeft: 4 }}>
+            심사 제출:
+          </span>
           <button type="button" className="btn btn-sm btn-report" onClick={() => void api.downloadCertification('xlsx')}>
-            <FileSpreadsheet size={14} /> 운영현황·명세서·이행증적 (Excel)
+            <FileSpreadsheet size={14} /> 인증패키지 (Excel)
           </button>
           <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadCertification('md')}>
-            <Download size={14} /> Markdown
+            <Download size={14} /> MD
           </button>
         </div>
       </div>
 
-      {/* KPI 카드 */}
-      <div className="kpi-grid">
-        <div className="card kpi-card">
-          <div className="kpi-title">종합 준수율 ({evaluation.companyName})</div>
-          <div className="kpi-value-row">
-            <span className={`kpi-value ${summary.complianceRate >= 85 ? 'text-pass' : 'text-fail'}`}>
-              {summary.complianceRate}%
-            </span>
+      {/* Executive Overview: 원형 게이지 + KPI 3카드 + 추이 스파크라인 */}
+      <div className="exec-grid">
+        <div className="card gauge-card">
+          <ComplianceGauge rate={summary.complianceRate} />
+          <div className="btn-row" style={{ justifyContent: 'center' }}>
             {summary.deltaRate !== null && summary.deltaRate !== 0 && (
-              <span className={`delta-chip ${summary.deltaRate > 0 ? 'badge-pass' : 'badge-fail'}`}>
-                {summary.deltaRate > 0 ? `+${summary.deltaRate}%p` : `${summary.deltaRate}%p`}
+              <span className={`delta-chip tabular ${summary.deltaRate > 0 ? 'badge-pass' : 'badge-fail'}`}>
+                직전 대비 {summary.deltaRate > 0 ? `+${summary.deltaRate}%p` : `${summary.deltaRate}%p`}
               </span>
             )}
+            <span className="badge badge-na tabular">
+              적용 {summary.applicableRules} / 전체 {summary.totalRules} (N/A {summary.naCount} · 판정불가{' '}
+              {summary.unknownCount ?? 0})
+            </span>
           </div>
-          <div className="kpi-sub">
-            적용 대상 {summary.applicableRules}건 / 전체 {summary.totalRules}건 (N/A {summary.naCount}건 자동 제외 · 판정불가 {summary.unknownCount ?? 0}건은 미충족과 동일하게 분모 포함)
-          </div>
-        </div>
-
-        <div className="card kpi-card">
-          <div className="kpi-title">충족 (PASS)</div>
-          <div className="kpi-value-row">
-            <CheckCircle2 size={24} className="text-pass" />
-            <span className="kpi-value text-pass">{summary.passCount}건</span>
-          </div>
-          <div className="kpi-sub">정형 기준 및 증적 유효기간 충족</div>
-        </div>
-
-        <div className="card kpi-card">
-          <div className="kpi-title">미충족 (FAIL / PARTIAL)</div>
-          <div className="kpi-value-row">
-            <XCircle size={24} className="text-fail" />
-            <span className="kpi-value text-fail">{summary.failCount + summary.partialCount}건</span>
-          </div>
-          <div className="kpi-sub">
-            Critical {summary.criticalFailCount}건 · High {summary.highFailCount}건
+          <div className="text-xs text-muted">
+            평가 시각: {evaluation.executedAt.slice(0, 19).replace('T', ' ')} UTC
           </div>
         </div>
 
-        <div className="card kpi-card">
-          <div className="kpi-title">증적 만료 임박 (WARN)</div>
-          <div className="kpi-value-row">
-            <AlertTriangle size={24} className="text-warn" />
-            <span className="kpi-value text-warn">{summary.warnCount}건</span>
+        <div className="kpi-stack">
+          <div className="kpi-grid">
+            <div className="card kpi-card kpi-pass">
+              <div className="kpi-top">
+                <span className="kpi-title">충족 (PASS)</span>
+                <span className="kpi-icon-badge kpi-icon-pass">
+                  <CheckCircle2 size={18} />
+                </span>
+              </div>
+              <div className="kpi-value text-pass tabular">{summary.passCount}건</div>
+              <div className="kpi-sub">정형 기준 및 증적 유효</div>
+            </div>
+
+            <div className="card kpi-card kpi-fail">
+              <div className="kpi-top">
+                <span className="kpi-title">미충족 (FAIL / PARTIAL)</span>
+                <span className="kpi-icon-badge kpi-icon-fail">
+                  <XCircle size={18} />
+                </span>
+              </div>
+              <div className="kpi-value text-fail tabular">{summary.failCount + summary.partialCount}건</div>
+              <div className="kpi-sub tabular">
+                Critical {summary.criticalFailCount} · High {summary.highFailCount}
+              </div>
+            </div>
+
+            <div className="card kpi-card kpi-warn">
+              <div className="kpi-top">
+                <span className="kpi-title">증적 만료 임박 (WARN)</span>
+                <span className="kpi-icon-badge kpi-icon-warn">
+                  <AlertTriangle size={18} />
+                </span>
+              </div>
+              <div className="kpi-value text-warn tabular">{summary.warnCount}건</div>
+              <div className="kpi-sub">D-30 이내 갱신 필요</div>
+            </div>
           </div>
-          <div className="kpi-sub">D-30 이내 갱신 필요 항목 자동 감지</div>
+
+          <div className="card trend-card">
+            <div className="trend-header">
+              <span className="card-title" style={{ margin: 0, fontSize: 13.5 }}>
+                <TrendingUp size={15} className="text-pass" /> 최근 평가 회차별 준수율 추이 ({Math.min(history.length, 12)}회)
+              </span>
+              <span className="text-xs text-muted tabular">규칙셋 {evaluation.rulesetVersion}</span>
+            </div>
+            <TrendSparkline history={history} />
+          </div>
         </div>
       </div>
 
-      {/* 영역별 준수율 & 실행 이력 */}
+      {/* 영역별 스택드 프로그레스 바 & 스냅샷 이력 */}
       <div className="two-col">
         <div className="card">
           <h3 className="card-title">ISMS-P 3대 영역별 준수 현황</h3>
           <div className="domain-list">
-            {summary.domainSummaries.map((d) => (
-              <div key={d.domain} className="domain-item">
-                <div className="domain-head">
-                  <strong>{d.domain}</strong>
-                  <span>
-                    <strong>{d.complianceRate}%</strong> (충족 {d.pass} · 임박 {d.warn} · 미충족 {d.fail + d.partial} ·
-                    판정불가 {d.unknown ?? 0} · N/A {d.na})
-                  </span>
+            {summary.domainSummaries.map((d) => {
+              const denom = Math.max(1, d.applicable);
+              const passPct = (d.pass / denom) * 100;
+              const warnPct = (d.warn / denom) * 100;
+              const failPct = ((d.fail + d.partial) / denom) * 100;
+              const unknownPct = ((d.unknown ?? 0) / denom) * 100;
+              return (
+                <div key={d.domain} className="domain-item">
+                  <div className="domain-head">
+                    <strong>{d.domain}</strong>
+                    <span
+                      className={`domain-rate tabular ${
+                        d.complianceRate >= 85 ? 'text-pass' : d.complianceRate >= 65 ? 'text-warn' : 'text-fail'
+                      }`}
+                    >
+                      {d.complianceRate}%
+                    </span>
+                  </div>
+                  <div className="stacked-track">
+                    <div className="seg-pass" style={{ width: `${passPct}%` }} />
+                    <div className="seg-warn" style={{ width: `${warnPct}%` }} />
+                    <div className="seg-fail" style={{ width: `${failPct}%` }} />
+                    <div className="seg-unknown" style={{ width: `${unknownPct}%` }} />
+                  </div>
+                  <div className="domain-legend tabular">
+                    <span>충족 {d.pass}</span>
+                    <span>만료임박 {d.warn}</span>
+                    <span>미충족 {d.fail + d.partial}</span>
+                    <span>판정불가 {d.unknown ?? 0}</span>
+                    <span>해당없음 {d.na}</span>
+                  </div>
                 </div>
-                <div className="progress-track">
-                  <div
-                    className={`progress-fill ${d.complianceRate >= 85 ? 'bg-pass' : d.complianceRate >= 65 ? 'bg-warn' : 'bg-fail'}`}
-                    style={{ width: `${d.complianceRate}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
         <div className="card">
           <h3 className="card-title">
-            <Clock size={16} /> 최근 진단 스냅샷 이력 (클릭하여 조회)
+            <Clock size={16} /> 진단 스냅샷 이력 (클릭하여 시점 복원)
           </h3>
           <div className="history-list">
-            {history.slice(0, 7).map((h) => (
+            {history.slice(0, 6).map((h) => (
               <button
                 key={h.id}
                 className={`history-row ${h.id === evaluation.id ? 'active' : ''}`}
                 onClick={() => onSelectHistory(h.id)}
               >
                 <div>
-                  <div className="history-id">
+                  <div className="history-id tabular">
                     <span className="trigger-tag">{h.trigger}</span> {h.executedAt.slice(0, 19).replace('T', ' ')}
                   </div>
-                  <div className="history-meta">
+                  <div className="history-meta tabular">
                     미충족 {h.failCount} · 임박 {h.warnCount} · 충족 {h.passCount}
                   </div>
                 </div>
-                <strong className={h.complianceRate >= 85 ? 'text-pass' : 'text-fail'}>{h.complianceRate}%</strong>
+                <strong className={`tabular ${h.complianceRate >= 85 ? 'text-pass' : 'text-fail'}`}>
+                  {h.complianceRate}%
+                </strong>
               </button>
             ))}
           </div>
         </div>
       </div>
 
-      {/* 통제항목 진단 매트릭스 */}
+      {/* 통제항목 판정 매트릭스 */}
       <div className="card">
         <div className="section-header">
           <div>
             <h3 className="card-title">통제항목별 법령 대조 결과 ({filteredResults.length}건)</h3>
-            <p className="text-muted text-sm">
-              평가 ID: <code>{evaluation.id}</code> · 규칙셋 <code>{evaluation.rulesetVersion}</code> · 항목을 클릭하면
-              근거 법령과 입력값 출처를 확인할 수 있습니다.
+            <p className="text-muted text-sm" style={{ margin: 0 }}>
+              평가 ID <code>{evaluation.id}</code> · 행을 클릭하면 법령 근거 조항과 정형 입력 출처를 확인할 수 있습니다.
             </p>
           </div>
           <div className="filter-pills">
@@ -320,7 +441,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="card detail-panel">
           <div className="section-header">
             <h3 className="card-title">
-              <ShieldAlert size={18} /> [{selectedItem.ismspControlCode}] {selectedItem.title}
+              <ShieldAlert size={18} className="text-fail" /> [{selectedItem.ismspControlCode}] {selectedItem.title}
             </h3>
             <button className="btn btn-sm btn-outline" onClick={() => setSelectedItem(null)}>
               닫기
@@ -351,9 +472,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <strong>증적 상태:</strong>{' '}
                   {selectedItem.evidenceStatus.attached ? (
                     <>
-                      {selectedItem.evidenceStatus.fileName} (승인일: {selectedItem.evidenceStatus.approvedDate} / 만료일:{' '}
-                      {selectedItem.evidenceStatus.expiresDate} / D-{selectedItem.evidenceStatus.daysRemaining})
-                      <div className="text-xs text-muted">SHA-256: {selectedItem.evidenceStatus.sha256}</div>
+                      {selectedItem.evidenceStatus.fileName} (승인일: {selectedItem.evidenceStatus.approvedDate} /
+                      만료일: {selectedItem.evidenceStatus.expiresDate} / D-{selectedItem.evidenceStatus.daysRemaining})
+                      <div className="text-xs text-muted" style={{ marginTop: 4 }}>
+                        SHA-256: <code>{selectedItem.evidenceStatus.sha256}</code>
+                      </div>
                     </>
                   ) : (
                     <span className="text-fail">필수 증적 미첨부</span>
@@ -370,13 +493,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {l.lawName} {l.article}
                   </strong>{' '}
                   <span className="text-xs text-muted">(시행일 {l.effectiveDate})</span>
-                  <p className="text-sm">{l.summary}</p>
+                  <p className="text-sm" style={{ margin: '4px 0 0' }}>
+                    {l.summary}
+                  </p>
                 </div>
               ))}
               <h4>보완 권고 조치</h4>
               <div className="remediation-box">
                 <strong>{selectedItem.remediation.title}</strong>
-                <p className="text-sm">{selectedItem.remediation.action}</p>
+                <p className="text-sm" style={{ margin: '4px 0 0' }}>
+                  {selectedItem.remediation.action}
+                </p>
               </div>
             </div>
           </div>

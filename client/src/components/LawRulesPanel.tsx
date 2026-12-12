@@ -114,23 +114,24 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
 
   return (
     <div className="stack-lg">
-      {/* 법령 수집 컨트롤 */}
-      <div className="card section-header">
+      {/* 법령 수집 컨트롤 히어로 */}
+      <div className="hero-card section-header" style={{ marginBottom: 0 }}>
         <div>
-          <h3 className="card-title">
-            <Scale size={18} /> 법령 수집 현황 및 개정 감지 (활성 규칙셋: <code>{rulesetVersion}</code>)
+          <h3 className="card-title" style={{ color: '#ffffff' }}>
+            <Scale size={18} style={{ color: '#38bdf8' }} /> 법령 수집 현황 및 개정 감지 (활성 규칙셋:{' '}
+            <code>{rulesetVersion}</code>)
           </h3>
-          <p className="text-sm text-muted">
-            국가법령정보센터 Open API(`LAW_API_OC`) 설정 시 실시간 법령을 수집하며, 미설정 상태에서도 개정 감지 및 AI
-            규칙 초안 승인(HITL) 워크플로우를 시뮬레이션할 수 있습니다.
+          <p className="text-sm text-muted" style={{ margin: '4px 0 0' }}>
+            현재 로컬 Markdown 저장소(<code>laws/*.md</code>)를 기준으로 동기화하며, 추후 <code>LAW_API_OC</code> 등록
+            시 국가법령정보센터 Open API로 자동 전환됩니다.
           </p>
         </div>
         <div className="btn-row">
-          <button className="btn btn-outline" onClick={() => handleSync(false)} disabled={busy}>
+          <button className="btn btn-ghost-dark" onClick={() => handleSync(false)} disabled={busy}>
             <RefreshCw size={15} /> 법령 동기화
           </button>
           <button className="btn btn-primary" onClick={() => handleSync(true)} disabled={busy}>
-            <Sparkles size={15} /> 법령 개정 감지 시뮬레이션 (AI 초안 생성)
+            <Sparkles size={15} /> 개정 감지 시뮬레이션 (AI 초안)
           </button>
         </div>
       </div>
@@ -336,21 +337,7 @@ export const LawRulesPanel: React.FC<LawRulesPanelProps> = ({
               닫기
             </button>
           </div>
-          <pre
-            style={{
-              whiteSpace: 'pre-wrap',
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
-              borderRadius: 8,
-              padding: 14,
-              fontSize: 12.5,
-              maxHeight: 420,
-              overflowY: 'auto',
-              margin: 0,
-            }}
-          >
-            {markdownDoc.content}
-          </pre>
+          <pre className="markdown-pre">{markdownDoc.content}</pre>
         </div>
       )}
 

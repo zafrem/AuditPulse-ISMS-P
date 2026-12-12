@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, Database, History, LayoutDashboard, Radio, Scale, ShieldCheck } from 'lucide-react';
+import {
+  Building2,
+  ClipboardList,
+  Database,
+  FileSpreadsheet,
+  FileText,
+  History,
+  LayoutDashboard,
+  Radio,
+  Scale,
+  ShieldCheck,
+} from 'lucide-react';
 import { api } from './api';
 import { Dashboard } from './components/Dashboard';
 import { PostureForm } from './components/PostureForm';
@@ -21,6 +32,33 @@ import type {
 } from './types';
 
 type Tab = 'dashboard' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
+
+const TAB_META: Record<Tab, { title: string; subtitle: string }> = {
+  dashboard: {
+    title: '컴플라이언스 대시보드 · 리포트',
+    subtitle: 'ISMS-P 3대 영역 준수율, 상시 자동 분석 상태 및 공식 리포트·심사 제출 자료 추출',
+  },
+  posture: {
+    title: '정형 현황 입력 · 자동 수집',
+    subtitle: '자유 서술 없이 JSON Schema 기반 정형 입력과 설정 파일 업로드로 모호함을 제거합니다',
+  },
+  inventory: {
+    title: '데이터 인벤토리 · 연동 추천',
+    subtitle: '운영 중인 시스템을 등록하고 자동 증적 수집을 위한 최적 수집기 연동을 추천받습니다',
+  },
+  agents: {
+    title: '분산 에이전트 관리 (gRPC · Protobuf)',
+    subtitle: '다중 Collector Agent 연결 상태, 보수적 집계(Worst-Case) 결과 및 원격 수집 제어',
+  },
+  laws: {
+    title: '법령 저장소 · 규칙 승인 (HITL)',
+    subtitle: '로컬 Markdown 법령 기준(laws/*.md), 법령 템플릿·대조 분석 및 관리자 승인 워크플로우',
+  },
+  audit: {
+    title: '위변조 방지 감사 로그',
+    subtitle: '모든 현황 변경, 에이전트 수집, 규칙 승인, 평가 실행 및 리포트 추출 이력 추적',
+  },
+};
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('dashboard');
@@ -61,7 +99,6 @@ export default function App() {
 
   useEffect(() => {
     loadAll();
-    // 상시 모니터링 결과를 30초마다 자동 새로고침
     const id = setInterval(() => {
       loadAll().catch(() => {});
     }, 30000);
@@ -69,86 +106,184 @@ export default function App() {
   }, [loadAll]);
 
   const pendingCount = proposals.filter((p) => p.status === 'PENDING').length;
+  const onlineAgents = (agentsData?.agents ?? []).filter(
+    (a) => a.healthState !== 'AGENT_HEALTH_STATE_OFFLINE',
+  ).length;
+  const totalAgents = agentsData?.agents.length ?? 0;
+  const meta = TAB_META[tab];
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <ShieldCheck size={24} className="brand-icon" />
+      {/* 좌측 다크 사이드바 */}
+      <aside className="sidebar">
+        <div className="sidebar-top">
+          <div className="brand">
+            <div className="brand-mark">
+              <ShieldCheck size={22} />
+            </div>
+            <div>
+              <div className="brand-name">AuditPulse</div>
+              <div className="brand-sub">ISMS-P Compliance Engine</div>
+            </div>
+          </div>
+
           <div>
-            <div className="brand-name">AuditPulse ISMS-P</div>
-            <div className="brand-sub">법령 자동 수집 · 정형 현황 입력 · 상시 규칙 평가 & 리포팅</div>
+            <div className="nav-section-label">Governance &amp; Audit</div>
+            <nav className="nav-tabs">
+              <button
+                className={`nav-tab ${tab === 'dashboard' ? 'active' : ''}`}
+                onClick={() => setTab('dashboard')}
+              >
+                <span className="nav-tab-left">
+                  <LayoutDashboard size={17} /> 대시보드 · 리포트
+                </span>
+                {evaluation && (
+                  <span className="nav-badge nav-badge-cyan tabular">{evaluation.summary.complianceRate}%</span>
+                )}
+              </button>
+
+              <button className={`nav-tab ${tab === 'posture' ? 'active' : ''}`} onClick={() => setTab('posture')}>
+                <span className="nav-tab-left">
+                  <ClipboardList size={17} /> 정형 현황 입력
+                </span>
+              </button>
+
+              <button
+                className={`nav-tab ${tab === 'inventory' ? 'active' : ''}`}
+                onClick={() => setTab('inventory')}
+              >
+                <span className="nav-tab-left">
+                  <Database size={17} /> 데이터 인벤토리
+                </span>
+              </button>
+
+              <button className={`nav-tab ${tab === 'agents' ? 'active' : ''}`} onClick={() => setTab('agents')}>
+                <span className="nav-tab-left">
+                  <Radio size={17} /> 에이전트 (gRPC)
+                </span>
+                {totalAgents > 0 && (
+                  <span className="nav-badge nav-badge-cyan tabular">
+                    {onlineAgents}/{totalAgents}
+                  </span>
+                )}
+              </button>
+
+              <button className={`nav-tab ${tab === 'laws' ? 'active' : ''}`} onClick={() => setTab('laws')}>
+                <span className="nav-tab-left">
+                  <Scale size={17} /> 법령 · 규칙
+                </span>
+                {pendingCount > 0 && <span className="nav-badge tabular">{pendingCount}</span>}
+              </button>
+
+              <button className={`nav-tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
+                <span className="nav-tab-left">
+                  <History size={17} /> 감사 로그
+                </span>
+              </button>
+            </nav>
           </div>
         </div>
 
-        <nav className="nav-tabs">
-          <button className={`nav-tab ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}>
-            <LayoutDashboard size={16} /> 대시보드 · 리포트
-          </button>
-          <button className={`nav-tab ${tab === 'posture' ? 'active' : ''}`} onClick={() => setTab('posture')}>
-            <ClipboardList size={16} /> 정형 현황 입력
-          </button>
-          <button className={`nav-tab ${tab === 'inventory' ? 'active' : ''}`} onClick={() => setTab('inventory')}>
-            <Database size={16} /> 데이터 인벤토리
-          </button>
-          <button className={`nav-tab ${tab === 'agents' ? 'active' : ''}`} onClick={() => setTab('agents')}>
-            <Radio size={16} /> 에이전트 (gRPC)
-            {agentsData && agentsData.agents.length > 0 && (
-              <span className="nav-badge" style={{ background: '#0ea5e9' }}>
-                {agentsData.agents.length}
+        {/* 사이드바 하단 실시간 엔진 상태 카드 */}
+        <div className="sidebar-status-card">
+          <div className="sidebar-status-title">System Pulse</div>
+          <div className="status-row">
+            <span className="status-dot-wrap">
+              <span className={`live-dot ${scheduler?.enabled ? 'pulse' : 'off'}`} />
+              상시 분석 엔진
+            </span>
+            <strong className="tabular">{scheduler?.enabled ? `${scheduler.intervalSeconds}s` : 'OFF'}</strong>
+          </div>
+          <div className="status-row">
+            <span className="status-dot-wrap">
+              <span className={`live-dot ${onlineAgents > 0 ? 'pulse' : 'off'}`} />
+              gRPC Manager
+            </span>
+            <strong className="tabular">:{agentsData?.grpcPort ?? 50051}</strong>
+          </div>
+          <div className="status-row">
+            <span>규칙셋 버전</span>
+            <strong className="tabular">{rulesetVersion}</strong>
+          </div>
+        </div>
+      </aside>
+
+      {/* 우측 메인 워크스페이스 */}
+      <div className="workspace">
+        <header className="workspace-header">
+          <div className="header-title-block">
+            <h1>{meta.title}</h1>
+            <p>{meta.subtitle}</p>
+          </div>
+
+          <div className="header-actions">
+            {posture && (
+              <span className="company-pill">
+                <Building2 size={14} /> {posture.companyName}
               </span>
             )}
-          </button>
-          <button className={`nav-tab ${tab === 'laws' ? 'active' : ''}`} onClick={() => setTab('laws')}>
-            <Scale size={16} /> 법령 · 규칙
-            {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
-          </button>
-          <button className={`nav-tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
-            <History size={16} /> 감사 로그
-          </button>
-        </nav>
-      </header>
+            {evaluation && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-report"
+                  onClick={() => void api.downloadReport(evaluation.id, 'pdf')}
+                >
+                  <FileText size={14} /> PDF 리포트
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => void api.downloadReport(evaluation.id, 'xlsx')}
+                >
+                  <FileSpreadsheet size={14} /> Excel
+                </button>
+              </>
+            )}
+          </div>
+        </header>
 
-      <main className="main-content">
-        {tab === 'dashboard' && (
-          <Dashboard
-            evaluation={evaluation}
-            history={history}
-            scheduler={scheduler}
-            onRunNow={async () => {
-              const run = await api.runEvaluationNow();
-              setEvaluation(run);
-              await loadAll();
-            }}
-            onSelectHistory={async (id) => {
-              const run = await api.getEvaluationById(id);
-              setEvaluation(run);
-            }}
-            onUpdateScheduler={async (payload) => {
-              const next = await api.updateScheduler(payload);
-              setScheduler(next);
-            }}
-          />
-        )}
+        <main className="main-content">
+          {tab === 'dashboard' && (
+            <Dashboard
+              evaluation={evaluation}
+              history={history}
+              scheduler={scheduler}
+              onRunNow={async () => {
+                const run = await api.runEvaluationNow();
+                setEvaluation(run);
+                await loadAll();
+              }}
+              onSelectHistory={async (id) => {
+                const run = await api.getEvaluationById(id);
+                setEvaluation(run);
+              }}
+              onUpdateScheduler={async (payload) => {
+                const next = await api.updateScheduler(payload);
+                setScheduler(next);
+              }}
+            />
+          )}
 
-        {tab === 'posture' && <PostureForm schema={schema} posture={posture} onChanged={loadAll} />}
+          {tab === 'posture' && <PostureForm schema={schema} posture={posture} onChanged={loadAll} />}
 
-        {tab === 'inventory' && <InventoryPanel />}
+          {tab === 'inventory' && <InventoryPanel />}
 
-        {tab === 'agents' && <AgentsPanel data={agentsData} onRefresh={loadAll} />}
+          {tab === 'agents' && <AgentsPanel data={agentsData} onRefresh={loadAll} />}
 
-        {tab === 'laws' && (
-          <LawRulesPanel
-            rulesetVersion={rulesetVersion}
-            baselines={baselines}
-            rules={rules}
-            proposals={proposals}
-            onChanged={loadAll}
-          />
-        )}
+          {tab === 'laws' && (
+            <LawRulesPanel
+              rulesetVersion={rulesetVersion}
+              baselines={baselines}
+              rules={rules}
+              proposals={proposals}
+              onChanged={loadAll}
+            />
+          )}
 
-        {tab === 'audit' && <AuditLogPanel logs={auditLogs} />}
-      </main>
+          {tab === 'audit' && <AuditLogPanel logs={auditLogs} />}
+        </main>
+      </div>
     </div>
   );
 }
