@@ -120,6 +120,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [selectedItem, setSelectedItem] = useState<RuleEvaluationItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [opsDays, setOpsDays] = useState<number>(30);
 
   const filteredResults = useMemo(() => {
     if (!evaluation) return [];
@@ -211,6 +212,33 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <FileSpreadsheet size={14} /> 인증패키지 (Excel)
           </button>
           <button type="button" className="btn btn-sm btn-outline" onClick={() => void api.downloadCertification('md')}>
+            <Download size={14} /> MD
+          </button>
+          <span className="report-label" style={{ marginLeft: 4 }}>
+            상시 점검:
+          </span>
+          <select
+            className="select-sm"
+            aria-label="상시 점검 리포트 기간"
+            value={opsDays}
+            onChange={(e) => setOpsDays(Number(e.target.value))}
+          >
+            <option value={7}>최근 7일</option>
+            <option value={30}>최근 30일</option>
+            <option value={90}>최근 90일</option>
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm btn-report"
+            onClick={() => void api.downloadContinuousReport(opsDays, 'xlsx')}
+          >
+            <FileSpreadsheet size={14} /> 운영리포트 (Excel)
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            onClick={() => void api.downloadContinuousReport(opsDays, 'md')}
+          >
             <Download size={14} /> MD
           </button>
         </div>

@@ -1,0 +1,155 @@
+# AuditPulse-ISMS-P — Snowflake 보안 데이터 레이크 선언형 쿼리 팩 (예시)
+#
+# 사용법:
+#   1. 이 파일을 복사해 회사 스키마에 맞게 수정합니다 (예: cp queries/snowflake.example.yaml queries/snowflake.prod.yaml).
+#   2. 아래 `vars` 의 DB/스키마/테이블명과 각 `queries[].query` 의 SQL을 회사 테이블 구조에 맞춥니다.
+#   3. 쿼리는 반드시 **읽기 전용(SELECT/WITH)** 으로 작성하며 **1행 집계 결과** (`val`, `observed_at`)만 반환해야 합니다.
+#      (개인정보 원문/다중 행 덤프는 에이전트가 자동 차단합니다.)
+#   4. 사전 검증: AGENT_DATAHUB_QUERY_PACK=queries/snowflake.prod.yaml npm run agents:datahub:validate
+#   5. 1회 실행:  AGENT_DATAHUB_QUERY_PACK=queries/snowflake.prod.yaml npm run agents:datahub:once
+
+packName: snowflake-sec-lake-example
+driver: snowflake
+defaultMaxAgeHours: 48
+
+# 회사별 DB·스키마·테이블·조회 기간 변수 ({{key}} 로 치환)
+vars:
+  db: SEC_LAKE
+  schema: COMPLIANCE
+  lookback_hours: 48
+
+queries:
+  # 1. 관리자 MFA 100% 적용 여부 (IdP 스냅샷 테이블)
+  - id: sf_admin_mfa
+    factKey: tech.admin_mfa_enabled
+    valueKind: bool
+    targetResource: snowflake://sec-lake/idp_admin_users
+    query: |
+      SELECT
+        COUNT_IF(is_admin = TRUE AND mfa_enrolled = FALSE) = 0 AS val,
+        MAX(synced_at) AS observed_at
+      FROM {{db}}.{{schema}}.IDP_USERS_SNAPSHOT
+      WHERE status = 'ACTIVE'
+
+  # 2. 퇴사자/인사이동 계정 권한 회수 최대 소요 시간 (시간)
+  - id: sf_offboarding_revoke_hours
+    factKey: tech.terminated_account_revoked_within_hours
+    valueKind: int
+    min: 0
+    max: 720
+    targetResource: snowflake://sec-lake/hr_idp_offboarding
+    query: |
+      SELECT
+        COALESCE(CEIL(MAX(DATEDIFF('minute', terminated_at, access_revoked_at)) / 60.0), 0) AS val,
+        MAX(synced_at) AS observed_at
+      FROM {{db}}.{{schema}}.HR_OFFBOARDING_AUDIT
+      WHERE terminated_at >= DATEADD('day', -90, CURRENT_TIMESTAMP())
+
+  # 3. 개인정보처리시스템 접속기록 실제 보관기간 (일)
+  - id: sf_access_log_retention
+    factKey: tech.access_log_retention_days
+    valueKind: int
+    min: 0
+    max: 3650
+    targetResource: snowflake://sec-lake/pii_access_logs
+    query: |
+      SELECT
+        DATEDIFF('day', MIN(event_time), MAX(event_time)) AS val,
+        MAX(ingested_at) AS observed_at
+      FROM {{db}}.{{schema}}.PII_ACCESS_LOG_SUMMARY
+
+  # 4. 외부 전송구간 최소 TLS 버전 (회사별 문자열 -> 표준 Enum 치환)
+  - id: sf_tls_min_version
+    factKey: tech.tls_min_version
+    valueKind: enum
+    targetResource: snowflake://sec-lake/edge_tls_inventory
+    valueMap:
+      "TLSv1.3": "TLS_1_3"
+      "TLS1.3": "TLS_1_3"
+      "TLSv1.2": "TLS_1_2"
+      "TLS1.2": "TLS_1_2"
+      "TLSv1.1": "TLS_1_0"
+      "TLSv1.0": "TLS_1_0"
+      "HTTP": "NONE"
+    query: |
+      SELECT
+        MIN(min_tls_version) AS val,
+        MAX(scanned_at) AS observed_at
+      FROM {{db}}.{{schema}}.EDGE_ENDPOINT_TLS
+      WHERE is_internet_facing = TRUE
+
+  # 5. 저장 암호화 적용 항목 목록 (배열/콤마 구분 문자열 -> 표준 multi_select 치환)
+  - id: sf_encrypted_fields
+    factKey: tech.encrypted_fields
+    valueKind: list
+    targetResource: snowflake://sec-lake/db_column_encryption
+    valueMap:
+      "PWD_HASH": "PASSWORD_HASH"
+      "RRN": "UNIQUE_ID"
+      "ACCOUNT_NO": "BANK_ACCOUNT"
+      "BIO": "BIOMETRIC"
+    query: |
+      SELECT
+        LISTAGG(DISTINCT field_category, ',') AS val,
+        MAX(audited_at) AS observed_at
+      FROM {{db}}.{{schema}}.DB_ENCRYPTION_CATALOG
+      WHERE is_encrypted = TRUE
+
+  # 6. 업무 단말 디스크 암호화 및 MDM/EDR 적용 여부 (ISMS-P 2.10.6)
+  - id: sf_endpoint_mdm_encryption
+    factKey: tech.endpoint_encryption_and_mdm_enforced
+    valueKind: bool
+    targetResource: snowflake://sec-lake/mdm_edr_devices
+    query: |
+      SELECT
+        COUNT_IF(disk_encrypted = FALSE OR mdm_managed = FALSE) = 0 AS val,
+        MAX(reported_at) AS observed_at
+      FROM {{db}}.{{schema}}.ENDPOINT_INVENTORY
+      WHERE last_seen_at >= DATEADD('hour', -{{lookback_hours}}, CURRENT_TIMESTAMP())
+
+  # 7. 악성코드 방지(EDR/백신) 최신 시그니처 유지 여부
+  - id: sf_antimalware_updated
+    factKey: tech.antimalware_auto_update
+    valueKind: bool
+    targetResource: snowflake://sec-lake/edr_health
+    query: |
+      SELECT
+        COUNT_IF(realtime_protection = FALSE OR signature_age_hours > 24) = 0 AS val,
+        MAX(reported_at) AS observed_at
+      FROM {{db}}.{{schema}}.EDR_AGENT_STATUS
+      WHERE is_active = TRUE
+
+  # 8. 소스코드 접근통제 및 시크릿 스캔 활성화 여부 (ISMS-P 2.8.5)
+  - id: sf_scm_secrets_protected
+    factKey: dev.source_code_access_and_secrets_protected
+    valueKind: bool
+    targetResource: snowflake://sec-lake/scm_repo_posture
+    query: |
+      SELECT
+        COUNT_IF(branch_protection = FALSE OR secret_scanning = FALSE) = 0 AS val,
+        MAX(synced_at) AS observed_at
+      FROM {{db}}.{{schema}}.SCM_REPOSITORY_POSTURE
+      WHERE archived = FALSE AND is_production = TRUE
+
+  # 9. 보안 패치 관리 체계 이행 여부 (Critical 미패치 자산 0건, ISMS-P 2.10.8)
+  - id: sf_security_patch_enforced
+    factKey: tech.security_patch_management_enforced
+    valueKind: bool
+    targetResource: snowflake://sec-lake/vuln_patch_sla
+    query: |
+      SELECT
+        COUNT_IF(severity = 'CRITICAL' AND overdue_days > 14) = 0 AS val,
+        MAX(scanned_at) AS observed_at
+      FROM {{db}}.{{schema}}.PATCH_COMPLIANCE_SUMMARY
+
+  # 10. 보유기간 경과 개인정보 자동 파기 배치 정상 실행 여부
+  - id: sf_privacy_auto_destruction
+    factKey: privacy.auto_destruction_enabled
+    valueKind: bool
+    targetResource: snowflake://sec-lake/pii_purge_jobs
+    query: |
+      SELECT
+        COUNT_IF(job_status = 'SUCCESS' AND expired_backlog_count = 0) > 0 AS val,
+        MAX(executed_at) AS observed_at
+      FROM {{db}}.{{schema}}.PII_PURGE_JOB_HISTORY
+      WHERE executed_at >= DATEADD('hour', -{{lookback_hours}}, CURRENT_TIMESTAMP())

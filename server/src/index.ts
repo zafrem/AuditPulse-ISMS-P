@@ -5,6 +5,7 @@ import express from 'express';
 import { AuditPulseStore } from './db.js';
 import { ContinuousMonitor } from './scheduler.js';
 import { AgentManagerCore } from './agentManager.js';
+import { NotificationDispatcher } from './engine/notifications.js';
 import { createApiRouter } from './routes.js';
 import { startLawSyncSchedule } from './engine/lawPipeline.js';
 import { loadLlmSettings } from './engine/llm.js';
@@ -27,8 +28,9 @@ export function createApp(dataDir?: string) {
   assertAuthConfigured(authConfig);
   const store = new AuditPulseStore(dataDir);
   loadLlmSettings(store);
-  const monitor = new ContinuousMonitor(store, INTERVAL_SECONDS);
-  const agentManager = new AgentManagerCore(store, monitor);
+  const notifier = new NotificationDispatcher(store);
+  const monitor = new ContinuousMonitor(store, INTERVAL_SECONDS, notifier);
+  const agentManager = new AgentManagerCore(store, monitor, undefined, notifier);
   monitor.start();
 
   // 30초마다 에이전트 Heartbeat 미응답(OFFLINE) 상태 점검
@@ -76,7 +78,7 @@ export function createApp(dataDir?: string) {
     });
     next();
   });
-  app.use('/api/v1', authenticate(authConfig), createApiRouter(store, monitor, agentManager));
+  app.use('/api/v1', authenticate(authConfig), createApiRouter(store, monitor, agentManager, notifier));
 
   // 빌드된 React 대시보드 정적 서빙 (프로덕션/단독 실행 지원)
   if (fs.existsSync(CLIENT_DIST_DIR)) {
@@ -86,7 +88,7 @@ export function createApp(dataDir?: string) {
     });
   }
 
-  return { app, store, monitor, agentManager };
+  return { app, store, monitor, agentManager, notifier };
 }
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;

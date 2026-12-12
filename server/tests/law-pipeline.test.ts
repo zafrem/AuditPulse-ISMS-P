@@ -46,7 +46,7 @@ test('Markdown 법령을 조문 단위로 파싱하고, 시스템 연계 주석 
   assert.ok(changes[0].before.includes('정기적인'));
   assert.ok(changes[0].after.includes('반기 1회'));
   const ids = changes[0].impactedRules.map((r) => r.ruleId).sort();
-  assert.deepEqual(ids, ['RULE-TECH-001', 'RULE-TECH-009', 'RULE-TECH-010']);
+  assert.deepEqual(ids, ['RULE-TECH-001', 'RULE-TECH-009', 'RULE-TECH-010', 'RULE-TECH-013', 'RULE-TECH-021']);
 });
 
 test('조문 신설·삭제·개정 감지', () => {
@@ -146,9 +146,9 @@ test('동기화 파이프라인: 최초 기준 스냅샷 → 조문 변경 감�
     assert.equal(res.detectedChanges, 3);
     assert.equal(store.listLawChangeSets().length, 1);
 
-    // 영향 규칙마다 초안 1건: 제6조(001, 009, 010) + 제9조(012). 삭제 조문은 초안 없음
+    // 영향 규칙마다 초안 1건: 제6조(001, 009, 010, 013, 021) + 제9조(012). 삭제 조문은 초안 없음
     const draftRules = res.generatedProposals.map((p) => p.proposedRule.ruleId).sort();
-    assert.deepEqual(draftRules, ['RULE-TECH-001', 'RULE-TECH-009', 'RULE-TECH-010', 'RULE-TECH-012']);
+    assert.deepEqual(draftRules, ['RULE-TECH-001', 'RULE-TECH-009', 'RULE-TECH-010', 'RULE-TECH-012', 'RULE-TECH-013', 'RULE-TECH-021']);
     for (const p of res.generatedProposals) {
       assert.equal(p.status, 'PENDING');
       assert.equal(p.proposedRule.status, 'DRAFT');
@@ -294,7 +294,17 @@ test('통제 커버리지: 마스터 없음 → 코드 미검증, 마스터 있�
     assert.equal(cov.masterCount, 2);
     assert.ok(cov.controls.find((c) => c.code === '9.9.9')!.automation === 'NO_RULE');
     assert.ok(cov.covered >= 1 && cov.coveragePercent! > 0);
-    assert.ok(cov.unverifiedRules.some((r) => r.code === 'TBD'));
+    // 공식 101개 마스터 파일 로드 시 101/101(100%) 커버리지 및 미검증/유효성 오류 0건
+    const officialMaster = loadControlMaster()!;
+    assert.equal(officialMaster.length, 101);
+    const officialCov = computeCoverage(INITIAL_RULES, officialMaster);
+    assert.equal(officialCov.covered, 101);
+    assert.equal(officialCov.coveragePercent, 100);
+    assert.deepEqual(officialCov.unverifiedRules, []);
+    assert.deepEqual(officialCov.invalidRules, []);
+    // 임의의 TBD 규칙은 미검증으로 탐지되어야 함
+    const withTbd = computeCoverage([...INITIAL_RULES, { ...INITIAL_RULES[0], ruleId: 'RULE-TMP-TBD', ismspControlCode: 'TBD' }], officialMaster);
+    assert.ok(withTbd.unverifiedRules.some((r) => r.code === 'TBD'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -711,6 +721,217 @@ test('인증 실패·권한 거부가 감사 로그에 남고(토큰 값 제외)
     server.close();
     monitor.stop?.();
     if (prevTokens === undefined) delete process.env.AUDITPULSE_API_TOKENS; else process.env.AUDITPULSE_API_TOKENS = prevTokens;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('개선 과제(Action Item): 미충족 항목 자동 생성, 충족 시 자동 해소, 회귀 시 재오픈', async () => {
+  const { syncActionItemsFromEvaluation, sortAndSummarizeActionItems } = await import('../src/engine/actions.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-act-'));
+  try {
+    const store = new AuditPulseStore(tmp);
+    const posture = store.getCurrentPosture();
+    const run1 = runDeterministicEvaluation({
+      posture,
+      rules: store.getAllRules(),
+      trigger: 'MANUAL',
+      rulesetVersion: '2026.3.0',
+      lawBaselineVersion: 'x',
+      previousComplianceRate: null,
+    });
+    const sync1 = syncActionItemsFromEvaluation(store, run1);
+    assert.ok(sync1.created > 0);
+    const logItem = store.listActionItems().find((i) => i.ruleId === 'RULE-TECH-004A');
+    assert.ok(logItem && logItem.status === 'OPEN');
+
+    // 접속기록 보관기간을 730일로 개선 후 재평가 -> 자동 RESOLVED 확인
+    posture.facts['tech.access_log_retention_days'] = {
+      value: 730,
+      source: 'WEB_FORM',
+      collectedAt: new Date().toISOString(),
+    };
+    const run2 = runDeterministicEvaluation({
+      posture,
+      rules: store.getAllRules(),
+      trigger: 'POSTURE_UPDATE',
+      rulesetVersion: '2026.3.0',
+      lawBaselineVersion: 'x',
+      previousComplianceRate: run1.summary.complianceRate,
+    });
+    const sync2 = syncActionItemsFromEvaluation(store, run2);
+    assert.ok(sync2.autoResolved >= 1);
+    const resolvedItem = store.listActionItems().find((i) => i.ruleId === 'RULE-TECH-004A');
+    assert.equal(resolvedItem?.status, 'RESOLVED');
+
+    // 다시 365일로 회귀 시 재오픈 확인
+    posture.facts['tech.access_log_retention_days'].value = 365;
+    const run3 = runDeterministicEvaluation({
+      posture,
+      rules: store.getAllRules(),
+      trigger: 'POSTURE_UPDATE',
+      rulesetVersion: '2026.3.0',
+      lawBaselineVersion: 'x',
+      previousComplianceRate: run2.summary.complianceRate,
+    });
+    const sync3 = syncActionItemsFromEvaluation(store, run3);
+    assert.equal(sync3.reopened, 1);
+    const summary = sortAndSummarizeActionItems(store.listActionItems());
+    assert.ok(summary.summary.open >= 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('외부 알림(Slack/Webhook): 설정 검증, DRY_RUN, 실제 발송(Mock fetch), 중복 억제 및 정기 리포트 발송', async () => {
+  const {
+    NotificationDispatcher,
+    buildNotificationPayload,
+    saveNotificationSettings,
+  } = await import('../src/engine/notifications.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-ntf-'));
+  try {
+    const store = new AuditPulseStore(tmp);
+    const dispatcher = new NotificationDispatcher(store);
+
+    // 잘못된 URL 차단
+    assert.throws(() => saveNotificationSettings(store, { webhookUrl: 'ftp://bad.example' }));
+
+    // URL 미설정 시 DRY_RUN 기록
+    saveNotificationSettings(store, { enabled: true, channelType: 'SLACK', webhookUrl: '' });
+    const dry = await dispatcher.dispatch({
+      eventType: 'TEST',
+      title: '테스트',
+      summary: '요약',
+      force: true,
+    });
+    assert.equal(dry?.status, 'DRY_RUN');
+
+    // Slack Block Kit 페이로드 생성 확인
+    const slackPayload = buildNotificationPayload({
+      channelType: 'SLACK',
+      eventType: 'EVIDENCE_EXPIRING',
+      title: '만료 임박',
+      summary: '1건',
+      details: ['내부관리계획 D-15'],
+      timestamp: '2026-12-12T00:00:00Z',
+    });
+    assert.ok(Array.isArray(slackPayload.blocks));
+
+    // Mock fetch로 실제 SENT 및 중복 억제 검증
+    let calls = 0;
+    const mockFetch = (async () => {
+      calls += 1;
+      return new Response('ok', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    saveNotificationSettings(store, {
+      enabled: true,
+      channelType: 'WEBHOOK',
+      webhookUrl: 'https://hooks.example.test/auditpulse',
+    });
+    const sent1 = await dispatcher.dispatch({
+      eventType: 'AGENT_OFFLINE',
+      title: '오프라인',
+      summary: 'host-01',
+      dedupKey: 'offline:host-01',
+      fetchImpl: mockFetch,
+    });
+    const sent2 = await dispatcher.dispatch({
+      eventType: 'AGENT_OFFLINE',
+      title: '오프라인',
+      summary: 'host-01',
+      dedupKey: 'offline:host-01',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(sent1?.status, 'SENT');
+    assert.equal(sent2, null, '1시간 이내 동일 dedupKey 중복 억제');
+    assert.equal(calls, 1);
+
+    // 정기 리포트 발송 확인
+    const run = runDeterministicEvaluation({
+      posture: store.getCurrentPosture(),
+      rules: store.getAllRules(),
+      trigger: 'SCHEDULED',
+      rulesetVersion: '2026.3.0',
+      lawBaselineVersion: 'x',
+      previousComplianceRate: null,
+    });
+    const rep = await dispatcher.sendEvaluationSummaryReport(run, true, mockFetch);
+    assert.equal(rep?.status, 'SENT');
+    assert.equal(calls, 2);
+    assert.ok(store.listNotificationDeliveries(10).length >= 3);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('증적 파일 AES-256-GCM 암호화 저장, 변조 탐지, 복호화 다운로드 및 /auth/me 검증', async () => {
+  const { decryptBuffer, encryptBuffer, isEncryptedPayload, resolveEvidenceKey } = await import('../src/engine/crypto.js');
+  const { createApp } = await import('../src/index.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-enc-'));
+  try {
+    // 1. 순수 암호화/복호화 + 변조 차단
+    const key = resolveEvidenceKey(tmp);
+    const plain = Buffer.from('ISMS-P 내부관리계획 승인 증적 PDF 바이너리 데이터', 'utf-8');
+    const enc = encryptBuffer(plain, key);
+    assert.equal(isEncryptedPayload(enc), true);
+    assert.ok(!enc.includes(plain), '디스크 저장본에 평문이 노출되면 안 됨');
+    assert.deepEqual(decryptBuffer(enc, key), plain);
+
+    // 1바이트 변조 시 GCM 인증 태그 실패
+    const tampered = Buffer.from(enc);
+    tampered[tampered.length - 1] ^= 0xff;
+    assert.throws(() => decryptBuffer(tampered, key));
+
+    // 2. REST API 업로드 -> 암호화 저장 -> 복호화 다운로드 -> /auth/me
+    const { app, store, monitor } = createApp(tmp);
+    const server = app.listen(0);
+    try {
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+
+      const meRes = await fetch(`${base}/auth/me`);
+      assert.equal(meRes.status, 200);
+      const me = (await meRes.json()) as { actor: { role: string } };
+      assert.equal(me.actor.role, 'SYSTEM_ADMIN');
+
+      const form = new FormData();
+      form.append('factKey', 'admin.internal_management_plan_established');
+      form.append('approvedDate', '2026-12-01');
+      form.append('renewalCycleDays', '365');
+      form.append('owner', '보안기획팀');
+      form.append('file', new Blob([plain], { type: 'application/pdf' }), 'plan_2026.pdf');
+
+      const upRes = await fetch(`${base}/posture/evidence`, { method: 'POST', body: form });
+      assert.equal(upRes.status, 200);
+      const upJson = (await upRes.json()) as { evidence: { encrypted: boolean; storedPath: string } };
+      assert.equal(upJson.evidence.encrypted, true);
+
+      // 디스크 저장본이 실제로 암호화되어 있는지 확인
+      const onDisk = fs.readFileSync(upJson.evidence.storedPath);
+      assert.equal(isEncryptedPayload(onDisk), true);
+
+      // 다운로드 시 원본 평문과 100% 일치
+      const dlRes = await fetch(`${base}/posture/evidence/admin.internal_management_plan_established/download`);
+      assert.equal(dlRes.status, 200);
+      const downloaded = Buffer.from(await dlRes.arrayBuffer());
+      assert.deepEqual(downloaded, plain);
+
+      // 허용되지 않은 확장자 차단
+      const badForm = new FormData();
+      badForm.append('factKey', 'admin.internal_management_plan_established');
+      badForm.append('approvedDate', '2026-12-01');
+      badForm.append('file', new Blob(['#!/bin/sh']), 'evil.sh');
+      const badRes = await fetch(`${base}/posture/evidence`, { method: 'POST', body: badForm });
+      assert.equal(badRes.status, 400);
+
+      assert.ok(store.getAuditLogs(20).some((l) => l.action === 'EVIDENCE_DOWNLOADED'));
+    } finally {
+      server.close();
+      monitor.stop?.();
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

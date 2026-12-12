@@ -1,4 +1,7 @@
 import type {
+  ActionItemRecord,
+  ActionItemsResponse,
+  ActionItemStatus,
   AgentsOverviewResponse,
   AuditLogEntry,
   EvaluationHistoryItem,
@@ -12,6 +15,8 @@ import type {
   LawGapReport,
   LlmSettings,
   LawChangeSet,
+  NotificationDeliveryRecord,
+  NotificationSettings,
   OverrideReasonCode,
   PostureSnapshot,
   RuleDraftProposal,
@@ -48,12 +53,25 @@ async function authedFetch(url: string, init?: RequestInit, retry = true): Promi
   return res;
 }
 
+export function setApiToken(token: string): void {
+  try {
+    if (token.trim()) localStorage.setItem(TOKEN_KEY, token.trim());
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function clearApiToken(): void {
   try {
     localStorage.removeItem(TOKEN_KEY);
   } catch {
     // ignore
   }
+}
+
+export function hasApiToken(): boolean {
+  return Boolean(getToken());
 }
 
 /** 자동 수집값과 다른 수동 입력이 사유 코드 없이 제출되었을 때(409) */
@@ -243,7 +261,41 @@ export const api = {
     }),
   deleteInventory: (id: string) => request<{ deleted: string }>(`/api/v1/inventory/${id}`, { method: 'DELETE' }),
   getAuditLogs: () => request<{ logs: AuditLogEntry[] }>('/api/v1/audit-logs'),
+  verifyAuditLogs: () =>
+    request<{
+      ok: boolean;
+      mode: string;
+      filePath?: string;
+      checkedLines: number;
+      issues: Array<{ line?: number; message: string }>;
+    }>('/api/v1/audit-logs/verify'),
+  getAuthMe: () => request<{ authEnabled: boolean; actor: { name: string; role: string } }>('/api/v1/auth/me'),
+  downloadEvidence: (factKey: string, fileName: string) =>
+    api.downloadFile(`/api/v1/posture/evidence/${encodeURIComponent(factKey)}/download`, fileName),
   getAgents: () => request<AgentsOverviewResponse>('/api/v1/agents'),
+  getActions: () => request<ActionItemsResponse>('/api/v1/actions'),
+  syncActions: () => request<ActionItemsResponse>('/api/v1/actions/sync', { method: 'POST' }),
+  updateAction: (
+    id: string,
+    patch: { status?: ActionItemStatus; assignee?: string; dueDate?: string; note?: string },
+  ) =>
+    request<{ item: ActionItemRecord } & ActionItemsResponse>(`/api/v1/actions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  getNotificationSettings: () => request<NotificationSettings>('/api/v1/notifications/settings'),
+  saveNotificationSettings: (patch: Partial<NotificationSettings>) =>
+    request<NotificationSettings>('/api/v1/notifications/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  getNotificationHistory: () => request<{ deliveries: NotificationDeliveryRecord[] }>('/api/v1/notifications/history'),
+  sendTestNotification: () =>
+    request<{ delivery: NotificationDeliveryRecord | null }>('/api/v1/notifications/test', { method: 'POST' }),
+  sendReportNotification: () =>
+    request<{ delivery: NotificationDeliveryRecord | null }>('/api/v1/notifications/send-report', { method: 'POST' }),
   triggerAgentCollectNow: (agentId: string) =>
     request<{ command: { commandId: string; delivered: boolean } }>(`/api/v1/agents/${agentId}/collect-now`, {
       method: 'POST',
@@ -256,6 +308,9 @@ export const api = {
   /** 심사 제출 자료(운영현황·명세서·기준별 이행 증적) */
   downloadCertification: async (format: 'xlsx' | 'md') =>
     api.downloadFile(`/api/v1/certification/package?format=${format}`, `certification.${format}`),
+  /** 상시 점검 운영 리포트(추이·Drift·개선과제·증적 만료·에이전트 가동성) */
+  downloadContinuousReport: async (days: number, format: 'xlsx' | 'md' | 'json') =>
+    api.downloadFile(`/api/v1/reports/continuous?days=${days}&format=${format}`, `continuous-ops-${days}d.${format}`),
   downloadFile: async (url: string, fallbackName: string) => {
     const res = await authedFetch(url);
     if (!res.ok) throw new Error(`리포트 다운로드 실패 (${res.status})`);

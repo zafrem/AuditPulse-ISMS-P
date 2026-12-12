@@ -1,0 +1,107 @@
+# AuditPulse-ISMS-P — Splunk SIEM 선언형 쿼리 팩 (예시)
+#
+# 사용법:
+#   1. 이 파일을 복사해 회사 인덱스·필드명에 맞게 수정합니다 (예: cp queries/splunk.example.yaml queries/splunk.prod.yaml).
+#   2. 모든 SPL 쿼리는 반드시 `| stats ...` 등으로 **1행 집계 결과** (`val`, `observed_at`)만 반환하도록 작성합니다.
+#      (파괴적 명령 `| delete`, `| outputlookup` 등 및 다중 행 원문 반환은 에이전트가 자동 차단합니다.)
+#   3. 사전 검증: AGENT_DATAHUB_QUERY_PACK=queries/splunk.prod.yaml npm run agents:datahub:validate
+#   4. 1회 실행:  AGENT_DATAHUB_QUERY_PACK=queries/splunk.prod.yaml npm run agents:datahub:once
+
+packName: splunk-siem-example
+driver: splunk
+defaultMaxAgeHours: 48
+
+# 회사별 Splunk 인덱스명 변수 ({{key}} 로 치환)
+vars:
+  index_idp: sec_idp
+  index_edr: sec_edr
+  index_web: sec_waf
+  index_audit: sec_pii_audit
+  index_patch: sec_vuln
+
+queries:
+  # 1. 관리자 로그인 시 MFA 100% 적용 여부
+  - id: splunk_admin_mfa
+    factKey: tech.admin_mfa_enabled
+    valueKind: bool
+    targetResource: splunk://{{index_idp}}/admin_mfa
+    query: |
+      search index={{index_idp}} earliest=-24h user_role="admin" action="login_success"
+      | stats count(eval(mfa_verified="false")) as non_mfa_cnt, max(_time) as latest_ts
+      | eval val=if(non_mfa_cnt=0, "true", "false"), observed_at=strftime(latest_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 2. 외부 웹/WAF 구간 최소 TLS 버전 (valueMap으로 표준 Enum 매핑)
+  - id: splunk_tls_min_version
+    factKey: tech.tls_min_version
+    valueKind: enum
+    targetResource: splunk://{{index_web}}/tls_version
+    valueMap:
+      "TLSv1.3": "TLS_1_3"
+      "TLSv1.2": "TLS_1_2"
+      "TLSv1.1": "TLS_1_0"
+      "TLSv1.0": "TLS_1_0"
+      "NONE": "NONE"
+    query: |
+      search index={{index_web}} earliest=-24h status<400
+      | stats min(tls_protocol) as val, max(_time) as latest_ts
+      | eval observed_at=strftime(latest_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 3. 악성코드 방지(EDR/백신) 실시간 감시 및 최신 상태 유지 여부
+  - id: splunk_edr_antimalware
+    factKey: tech.antimalware_auto_update
+    valueKind: bool
+    targetResource: splunk://{{index_edr}}/agent_health
+    query: |
+      search index={{index_edr}} earliest=-24h sourcetype="edr:heartbeat"
+      | stats latest(realtime_enabled) as rt, latest(sig_age_hours) as age, max(_time) as latest_ts by host
+      | stats count(eval(rt!="true" OR age>24)) as unhealthy, max(latest_ts) as max_ts
+      | eval val=if(unhealthy=0, "true", "false"), observed_at=strftime(max_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 4. 업무 단말 디스크 암호화 및 MDM 관리 준수 여부 (ISMS-P 2.10.6)
+  - id: splunk_endpoint_mdm
+    factKey: tech.endpoint_encryption_and_mdm_enforced
+    valueKind: bool
+    targetResource: splunk://{{index_edr}}/endpoint_posture
+    query: |
+      search index={{index_edr}} earliest=-48h sourcetype="mdm:compliance"
+      | stats latest(disk_encrypted) as enc, latest(mdm_enrolled) as mdm, max(_time) as latest_ts by device_id
+      | stats count(eval(enc!="true" OR mdm!="true")) as non_compliant, max(latest_ts) as max_ts
+      | eval val=if(non_compliant=0, "true", "false"), observed_at=strftime(max_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 5. 개인정보 접속기록 월간 점검 실행 여부 (접속기록 점검 리포트 이벤트 기준)
+  - id: splunk_access_log_monthly_audit
+    factKey: tech.access_log_monthly_audit_enabled
+    valueKind: bool
+    maxAgeHours: 744
+    targetResource: splunk://{{index_audit}}/monthly_review
+    query: |
+      search index={{index_audit}} earliest=-31d event_type="pii_access_monthly_audit_completed"
+      | stats count as review_cnt, max(_time) as latest_ts
+      | eval val=if(review_cnt>0, "true", "false"), observed_at=strftime(latest_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 6. 취약점/보안 패치 관리 준수 여부 (Critical 14일 초과 미패치 0건, ISMS-P 2.10.8)
+  - id: splunk_patch_compliance
+    factKey: tech.security_patch_management_enforced
+    valueKind: bool
+    targetResource: splunk://{{index_patch}}/patch_sla
+    query: |
+      search index={{index_patch}} earliest=-48h severity="CRITICAL" status="OPEN"
+      | stats count(eval(open_days>14)) as overdue_cnt, max(_time) as latest_ts
+      | eval val=if(overdue_cnt=0, "true", "false"), observed_at=strftime(latest_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at
+
+  # 7. 원격접속 VPN MFA 적용 여부 (ISMS-P 2.6.6)
+  - id: splunk_vpn_mfa
+    factKey: tech.remote_access_vpn_mfa_enforced
+    valueKind: bool
+    targetResource: splunk://{{index_idp}}/vpn_auth
+    query: |
+      search index={{index_idp}} earliest=-24h sourcetype="vpn:auth" action="allow"
+      | stats count(eval(mfa_method="none" OR isnull(mfa_method))) as no_mfa_cnt, max(_time) as latest_ts
+      | eval val=if(no_mfa_cnt=0, "true", "false"), observed_at=strftime(latest_ts, "%Y-%m-%dT%H:%M:%SZ")
+      | table val observed_at

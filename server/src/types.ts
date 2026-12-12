@@ -72,6 +72,9 @@ export interface EvidenceRecord {
   sha256: string;
   uploadedAt: string;
   storedPath?: string;
+  encrypted?: boolean;
+  mimeType?: string;
+  fileSize?: number;
 }
 
 export interface PostureSnapshot {
@@ -372,4 +375,61 @@ export interface QueuedAgentCommand {
   issuedAt: string;
   targetCollectors: string[];
   delivered: boolean;
+}
+
+// === 개선 과제 (Action Item, FR-EVL-006) ===
+
+export type ActionItemStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+
+export interface ActionItemRecord {
+  id: string;
+  ruleId: string;
+  ismspControlCode: string;
+  domain: IsmspDomain;
+  title: string;
+  actionGuide: string;
+  severity: Severity;
+  evaluationStatus: EvaluationStatus;
+  reason: string;
+  status: ActionItemStatus;
+  assignee: string;
+  dueDate: string; // YYYY-MM-DD
+  note: string;
+  sourceEvaluationId: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
+// === 외부 알림 및 정기 리포트 발송 (FR-INP-007, FR-RPT-005) ===
+
+export type NotificationChannelType = 'SLACK' | 'WEBHOOK';
+
+export type NotificationEventType =
+  | 'EVIDENCE_EXPIRING'
+  | 'LAW_AMENDMENT'
+  | 'AGENT_OFFLINE'
+  | 'EVALUATION_REGRESSION'
+  | 'SCHEDULED_REPORT'
+  | 'TEST';
+
+export interface NotificationSettings {
+  enabled: boolean;
+  channelType: NotificationChannelType;
+  webhookUrl: string;
+  events: Record<Exclude<NotificationEventType, 'TEST'>, boolean>;
+  scheduledReportIntervalHours: number; // 0 = 비활성, 24 = 일간, 168 = 주간
+  lastScheduledReportAt: string | null;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  eventType: NotificationEventType;
+  channelType: NotificationChannelType;
+  title: string;
+  summary: string;
+  status: 'SENT' | 'DRY_RUN' | 'FAILED';
+  httpStatus: number | null;
+  errorMessage: string | null;
+  sentAt: string;
 }

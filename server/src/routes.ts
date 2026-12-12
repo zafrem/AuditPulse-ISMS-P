@@ -24,20 +24,43 @@ import type { EvaluationRule, OverrideReasonCode } from './types.js';
 import { generatePdfReport } from './reports/pdf.js';
 import { generateCsvReport, generateExcelReport } from './reports/excel.js';
 import { generateJsonReport, generateMarkdownReport } from './reports/text.js';
+import {
+  buildContinuousOpsReport,
+  generateContinuousOpsExcel,
+  generateContinuousOpsMarkdown,
+} from './reports/continuous.js';
 import { ALL_ROLES, AUDIT_READ_ROLES, COMPLIANCE_ROLES, WRITE_POSTURE_ROLES, actorName, authorize } from './auth.js';
 import type { AuditPulseStore } from './db.js';
 import type { ContinuousMonitor } from './scheduler.js';
 import type { AgentManagerCore } from './agentManager.js';
+import { sortAndSummarizeActionItems, syncActionItemsFromEvaluation } from './engine/actions.js';
+import { decryptBuffer, encryptBuffer, isEncryptedPayload, resolveEvidenceKey } from './engine/crypto.js';
+import {
+  NotificationDispatcher,
+  loadNotificationSettings,
+  maskWebhookUrl,
+  saveNotificationSettings,
+} from './engine/notifications.js';
+import type { ActionItemStatus, NotificationSettings } from './types.js';
 
 export function createApiRouter(
   store: AuditPulseStore,
   monitor: ContinuousMonitor,
   agentManager?: AgentManagerCore,
+  notifier: NotificationDispatcher = new NotificationDispatcher(store),
 ): express.Router {
   const router = express.Router();
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 20 * 1024 * 1024 },
+  });
+
+  // 0. 현재 인증 사용자/역할 조회 (운영 모드 토큰 로그인 UI 연동)
+  router.get('/auth/me', authorize(...ALL_ROLES), (req, res) => {
+    res.json({
+      authEnabled: Boolean(process.env.AUDITPULSE_API_TOKENS?.trim()),
+      actor: req.actor ?? { name: 'dev-local', role: 'SYSTEM_ADMIN' },
+    });
   });
 
   // 1. 정형 스키마 정의 조회 (UI 동적 렌더링용)
@@ -209,7 +232,11 @@ export function createApiRouter(
     });
   });
 
-  // 6. 증적 파일 및 유효기간 메타데이터 등록 + SHA-256 해시 기록 + 즉시 자동 재평가
+  // 6. 증적 파일 및 유효기간 메타데이터 등록 + AES-256-GCM 암호화 저장 + SHA-256 해시 기록 + 즉시 자동 재평가
+  const ALLOWED_EVIDENCE_EXTS = new Set([
+    '.pdf', '.png', '.jpg', '.jpeg', '.xlsx', '.xls', '.csv', '.txt', '.md', '.json', '.yaml', '.yml', '.docx', '.pptx',
+  ]);
+
   router.post('/posture/evidence', authorize(...WRITE_POSTURE_ROLES), upload.single('file'), (req, res) => {
     const { factKey, documentType, approvedDate, renewalCycleDays, owner, fileName: fallbackFileName } = req.body as Record<
       string,
@@ -228,13 +255,23 @@ export function createApiRouter(
     }
 
     const fileName = req.file?.originalname ?? fallbackFileName ?? `${factKey}_증적_${approvedDate}.pdf`;
+    const ext = path.extname(fileName).toLowerCase();
+    if (req.file && ext && !ALLOWED_EVIDENCE_EXTS.has(ext)) {
+      res.status(400).json({ message: `허용되지 않는 증적 파일 확장자입니다: ${ext}` });
+      return;
+    }
+
     const fileBuffer = req.file?.buffer ?? Buffer.from(`${factKey}:${approvedDate}:${fileName}`, 'utf-8');
     const sha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
 
-    const storedName = `${Date.now()}-${sha256.slice(0, 12)}-${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const storedName = `${Date.now()}-${sha256.slice(0, 12)}-${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}.enc`;
     const storedPath = path.join(store.evidenceDir, storedName);
+    let encrypted = false;
     if (req.file) {
-      fs.writeFileSync(storedPath, fileBuffer);
+      const encKey = resolveEvidenceKey(store.dataDir);
+      const cipherBuf = encryptBuffer(fileBuffer, encKey);
+      fs.writeFileSync(storedPath, cipherBuf, { mode: 0o600 });
+      encrypted = true;
     }
 
     const current = store.getCurrentPosture();
@@ -250,6 +287,9 @@ export function createApiRouter(
       sha256,
       uploadedAt: now,
       storedPath: req.file ? storedPath : undefined,
+      encrypted,
+      mimeType: req.file?.mimetype || 'application/octet-stream',
+      fileSize: req.file?.size ?? fileBuffer.length,
     };
 
     const updatedSnapshot = {
@@ -267,11 +307,43 @@ export function createApiRouter(
       actorName(req),
       'EVIDENCE_UPLOADED',
       factKey,
-      `파일=${fileName}, 승인일=${approvedDate}, 주기=${cycleDays}일, SHA256=${sha256.slice(0, 12)}`,
+      `파일=${fileName}, 암호화=${encrypted ? 'AES-256-GCM' : 'METADATA_ONLY'}, 승인일=${approvedDate}, 주기=${cycleDays}일, SHA256=${sha256.slice(0, 12)}`,
     );
 
     const evaluation = monitor.executeEvaluation('POSTURE_UPDATE', actorName(req));
     res.json({ evidence: evidenceRecord, posture: updatedSnapshot, evaluation });
+  });
+
+  // 6-1. 암호화 저장된 증적 파일 복호화·무결성 검증 후 다운로드 (NFR-SEC-001)
+  router.get('/posture/evidence/:factKey/download', authorize(...AUDIT_READ_ROLES), (req, res) => {
+    const factKey = String(req.params.factKey);
+    const current = store.getCurrentPosture();
+    const ev = current.evidences[factKey];
+    if (!ev || !ev.storedPath || !fs.existsSync(ev.storedPath)) {
+      res.status(404).json({ message: '저장된 증적 파일을 찾을 수 없습니다(메타데이터 전용 항목이거나 파일 없음).' });
+      return;
+    }
+    try {
+      const rawOnDisk = fs.readFileSync(ev.storedPath);
+      const plaintext =
+        ev.encrypted || isEncryptedPayload(rawOnDisk)
+          ? decryptBuffer(rawOnDisk, resolveEvidenceKey(store.dataDir))
+          : rawOnDisk;
+      const actualHash = crypto.createHash('sha256').update(plaintext).digest('hex');
+      if (actualHash !== ev.sha256) {
+        store.addAuditLog(actorName(req), 'EVIDENCE_TAMPER_DETECTED', factKey, `expected=${ev.sha256.slice(0, 12)}, actual=${actualHash.slice(0, 12)}`);
+        res.status(500).json({ message: '증적 파일 무결성(SHA-256) 검증에 실패했습니다.' });
+        return;
+      }
+      store.addAuditLog(actorName(req), 'EVIDENCE_DOWNLOADED', factKey, `파일=${ev.fileName}`);
+      const safeName = ev.fileName.replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Type', ev.mimeType || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeName)}`);
+      res.send(plaintext);
+    } catch (err) {
+      res.status(500).json({ message: `증적 복호화 실패: ${(err as Error).message}` });
+    }
   });
 
   // 7. 평가 실행 이력 및 최신 결과 조회
@@ -328,6 +400,93 @@ export function createApiRouter(
       res.json(pkg);
     } else {
       res.status(400).json({ message: '지원 포맷: xlsx, md, json' });
+    }
+  });
+
+  // 8-3. 상시 점검 운영 리포트 (추이 · 상태 이탈 Drift · 개선과제 · 증적 만료 캘린더 · 에이전트 가동성)
+  router.get('/reports/continuous', authorize(...ALL_ROLES), async (req, res) => {
+    const latestRun = store.getLatestEvaluationRun();
+    if (!latestRun) {
+      res.status(404).json({ message: '상시 점검 리포트를 생성할 평가 결과가 없습니다.' });
+      return;
+    }
+
+    const rawDays = Number(req.query.days ?? 30);
+    const periodDays = Number.isFinite(rawDays) ? Math.min(365, Math.max(1, Math.round(rawDays))) : 30;
+    const format = String(req.query.format ?? 'xlsx').toLowerCase();
+
+    agentManager?.markStaleAgentsOffline();
+    if (store.listActionItems().length === 0) {
+      syncActionItemsFromEvaluation(store, latestRun);
+    }
+
+    const now = new Date();
+    const startMs = now.getTime() - periodDays * 24 * 60 * 60 * 1000;
+    const allTrend = store.listEvaluationRuns(200);
+    const inPeriod = allTrend.filter((t) => Date.parse(t.executedAt) >= startMs);
+    // 기간 내 가장 오래된 평가를 기준선으로 사용 (단일 건이면 직전 평가로 폴백)
+    const baselineMeta =
+      inPeriod.length >= 2
+        ? inPeriod[inPeriod.length - 1]
+        : allTrend.length >= 2
+          ? allTrend[1]
+          : null;
+    const baselineRun = baselineMeta ? store.getEvaluationRunById(baselineMeta.id) : null;
+
+    let auditChainValid = true;
+    const auditInfo = store.getAuditExportInfo();
+    if (auditInfo.mode === 'file') {
+      try {
+        const verified = verifyAuditExport(auditInfo.file);
+        const dbLast = store.getLastAuditLogId();
+        auditChainValid = verified.ok && (verified.lastId ?? 0) >= dbLast;
+      } catch {
+        auditChainValid = false;
+      }
+    }
+
+    const report = buildContinuousOpsReport({
+      periodDays,
+      now,
+      latestRun,
+      baselineRun,
+      trend: allTrend,
+      posture: store.getCurrentPosture(),
+      agents: store.listAgents(),
+      agentReports: store.listAgentReports(200),
+      actions: store.listActionItems(),
+      lawChanges: store.listLawChangeSets(50),
+      proposals: store.getProposals(),
+      auditChainValid,
+      provenance: buildProvenance(store, latestRun),
+    });
+
+    const baseName = `AuditPulse-ContinuousOps-${periodDays}d-${now.toISOString().slice(0, 10)}`;
+    store.addAuditLog(actorName(req), 'CONTINUOUS_REPORT_EXPORTED', latestRun.id, `days=${periodDays}, format=${format}`);
+
+    try {
+      if (format === 'xlsx' || format === 'excel') {
+        const buf = await generateContinuousOpsExcel(report);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.xlsx"`);
+        res.send(buf);
+        return;
+      }
+      if (format === 'md' || format === 'markdown') {
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.md"`);
+        res.send(generateContinuousOpsMarkdown(report));
+        return;
+      }
+      if (format === 'json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.json"`);
+        res.json(report);
+        return;
+      }
+      res.status(400).json({ message: '지원 포맷: xlsx, md, json' });
+    } catch (err) {
+      res.status(500).json({ message: `상시 점검 리포트 생성 중 오류 발생: ${(err as Error).message}` });
     }
   });
 
@@ -565,7 +724,19 @@ export function createApiRouter(
   router.post('/laws/sync', authorize(...COMPLIANCE_ROLES), async (req, res) => {
     const simulate = req.query.simulate === 'true' || req.body?.simulate === true;
     try {
-      res.json(await runLawSync(store, { simulate, actor: actorName(req) }));
+      const result = await runLawSync(store, { simulate, actor: actorName(req) });
+      if (result.detectedChanges > 0) {
+        void notifier
+          .dispatch({
+            eventType: 'LAW_AMENDMENT',
+            title: `법령 개정 감지 (${result.detectedChanges}건)`,
+            summary: result.message,
+            details: result.generatedProposals?.map((p) => `${p.lawName} ${p.changedArticle}: ${p.changeSummary}`) ?? [],
+            dedupKey: `law-sync:${result.syncedAt.slice(0, 13)}`,
+          })
+          .catch(() => {});
+      }
+      res.json(result);
     } catch (err) {
       store.addAuditLog(actorName(req), 'LAW_SYNC_FAILED', 'law-sync', String(err));
       res.status(502).json({ message: `법령 동기화 실패: ${(err as Error).message}` });
@@ -838,6 +1009,127 @@ export function createApiRouter(
       format: fileName.endsWith('.yaml') ? 'yaml' : 'json',
       content: fs.readFileSync(samplePath, 'utf-8'),
     });
+  });
+
+  // 18. 개선 과제 (Action Items, FR-EVL-006)
+  router.get('/actions', authorize(...ALL_ROLES), (_req, res) => {
+    const latest = store.getLatestEvaluationRun();
+    if (latest && store.listActionItems().length === 0) {
+      syncActionItemsFromEvaluation(store, latest);
+    }
+    res.json(sortAndSummarizeActionItems(store.listActionItems()));
+  });
+
+  router.post('/actions/sync', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const latest = store.getLatestEvaluationRun();
+    if (!latest) {
+      res.status(404).json({ message: '동기화할 최신 평가 결과가 없습니다.' });
+      return;
+    }
+    const syncResult = syncActionItemsFromEvaluation(store, latest);
+    store.addAuditLog(
+      actorName(req),
+      'ACTION_ITEMS_SYNCED',
+      latest.id,
+      `생성=${syncResult.created}, 재오픈=${syncResult.reopened}, 자동해소=${syncResult.autoResolved}`,
+    );
+    res.json({ syncResult, ...sortAndSummarizeActionItems(store.listActionItems()) });
+  });
+
+  router.patch('/actions/:id', authorize(...WRITE_POSTURE_ROLES), (req, res) => {
+    const item = store.getActionItemById(String(req.params.id));
+    if (!item) {
+      res.status(404).json({ message: '개선 과제를 찾을 수 없습니다.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      status?: ActionItemStatus;
+      assignee?: string;
+      dueDate?: string;
+      note?: string;
+    };
+    const allowedStatuses = new Set<ActionItemStatus>(['OPEN', 'IN_PROGRESS', 'RESOLVED']);
+    if (body.status && !allowedStatuses.has(body.status)) {
+      res.status(400).json({ message: 'status는 OPEN, IN_PROGRESS, RESOLVED 중 하나여야 합니다.' });
+      return;
+    }
+    if (body.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(body.dueDate)) {
+      res.status(400).json({ message: 'dueDate는 YYYY-MM-DD 형식이어야 합니다.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextStatus = body.status ?? item.status;
+    const updated = {
+      ...item,
+      status: nextStatus,
+      assignee: typeof body.assignee === 'string' ? body.assignee.trim().slice(0, 80) : item.assignee,
+      dueDate: body.dueDate ?? item.dueDate,
+      note: typeof body.note === 'string' ? body.note.slice(0, 500) : item.note,
+      updatedAt: now,
+      resolvedAt: nextStatus === 'RESOLVED' ? (item.resolvedAt ?? now) : null,
+    };
+    store.upsertActionItem(updated);
+    store.addAuditLog(
+      actorName(req),
+      'ACTION_ITEM_UPDATED',
+      updated.id,
+      `rule=${updated.ruleId}, status=${updated.status}, assignee=${updated.assignee}, due=${updated.dueDate}`,
+    );
+    res.json({ item: updated, ...sortAndSummarizeActionItems(store.listActionItems()) });
+  });
+
+  // 19. 외부 알림(Slack / Webhook) 및 정기 리포트 발송 설정·이력 (FR-INP-007, FR-RPT-005)
+  router.get('/notifications/settings', authorize(...ALL_ROLES), (req, res) => {
+    const settings = loadNotificationSettings(store);
+    const isAdmin = req.actor?.role === 'SYSTEM_ADMIN' || req.actor?.role === 'COMPLIANCE_ADMIN';
+    res.json({
+      ...settings,
+      webhookUrl: isAdmin ? settings.webhookUrl : maskWebhookUrl(settings.webhookUrl),
+      webhookConfigured: Boolean(settings.webhookUrl),
+    });
+  });
+
+  router.put('/notifications/settings', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    try {
+      const saved = saveNotificationSettings(store, (req.body ?? {}) as Partial<NotificationSettings>);
+      store.addAuditLog(
+        actorName(req),
+        'NOTIFICATION_SETTINGS_UPDATED',
+        saved.channelType,
+        `enabled=${saved.enabled}, scheduledHours=${saved.scheduledReportIntervalHours}, url=${maskWebhookUrl(saved.webhookUrl) || '미설정'}`,
+      );
+      res.json({ ...saved, webhookConfigured: Boolean(saved.webhookUrl) });
+    } catch (err) {
+      res.status(400).json({ message: (err as Error).message });
+    }
+  });
+
+  router.get('/notifications/history', authorize(...ALL_ROLES), (_req, res) => {
+    res.json({ deliveries: store.listNotificationDeliveries(50) });
+  });
+
+  router.post('/notifications/test', authorize(...COMPLIANCE_ROLES), async (req, res) => {
+    const record = await notifier.dispatch({
+      eventType: 'TEST',
+      title: 'AuditPulse 알림 채널 연결 테스트',
+      summary: `${actorName(req)}님이 요청한 테스트 알림입니다. 개인정보 원문 없이 컴플라이언스 요약만 전송됩니다.`,
+      details: ['채널 상태 정상 확인', `규칙셋 버전: ${store.getMeta('ruleset_version', '2026.3.0')}`],
+      force: true,
+    });
+    store.addAuditLog(actorName(req), 'NOTIFICATION_TEST_SENT', record?.id ?? '-', `status=${record?.status ?? 'SKIPPED'}`);
+    res.json({ delivery: record });
+  });
+
+  router.post('/notifications/send-report', authorize(...COMPLIANCE_ROLES), async (req, res) => {
+    const latest = store.getLatestEvaluationRun();
+    if (!latest) {
+      res.status(404).json({ message: '발송할 최신 평가 결과가 없습니다.' });
+      return;
+    }
+    const record = await notifier.sendEvaluationSummaryReport(latest, true);
+    store.addAuditLog(actorName(req), 'SCHEDULED_REPORT_SENT', latest.id, `status=${record?.status ?? 'SKIPPED'}`);
+    res.json({ delivery: record });
   });
 
   return router;

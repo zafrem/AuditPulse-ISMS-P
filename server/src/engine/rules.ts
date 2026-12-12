@@ -1,6 +1,7 @@
 import type { EvaluationRule } from '../types.js';
+import { EXTENDED_RULES } from './extendedControls.js';
 
-export const INITIAL_RULESET_VERSION = '2026.2.0';
+export const INITIAL_RULESET_VERSION = '2026.4.0';
 
 export const INITIAL_RULES: EvaluationRule[] = [
   // =========================================================================
@@ -50,7 +51,7 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '1. 관리체계 수립 및 운영',
-    ismspControlCode: '1.1.4',
+    ismspControlCode: '1.1.5',
     ismspControlName: '정책 수립',
     title: '개인정보 내부관리계획 수립 및 연 1회 정기 검토',
     severity: 'CRITICAL',
@@ -152,9 +153,9 @@ export const INITIAL_RULES: EvaluationRule[] = [
     ruleId: 'RULE-MGMT-005',
     version: '2026.1',
     status: 'ACTIVE',
-    domain: '1. 관리체계 수립 및 운영',
-    ismspControlCode: '1.3.2',
-    ismspControlName: '교육 및 훈련',
+    domain: '2. 보호대책 요구사항',
+    ismspControlCode: '2.2.4',
+    ismspControlName: '인식제고 및 교육훈련',
     title: '전 임직원 정보보호·개인정보 정기 교육 이수율 95% 이상',
     severity: 'MEDIUM',
     lawReferences: [
@@ -489,7 +490,7 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    ismspControlCode: '2.6.6',
+    ismspControlCode: '2.10.2',
     ismspControlName: '클라우드 보안',
     title: '클라우드 오브젝트 스토리지 퍼블릭 접근 차단 정책 활성화',
     severity: 'CRITICAL',
@@ -518,7 +519,7 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    ismspControlCode: '2.10.9',
+    ismspControlCode: '2.11.2',
     ismspControlName: '취약점 점검 및 조치',
     title: '주요 정보자산 연 1회(365일) 이상 정기 취약점 점검 수행',
     severity: 'HIGH',
@@ -544,15 +545,15 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    ismspControlCode: '2.9.6',
-    ismspControlName: '백업 및 복구 관리',
+    ismspControlCode: '2.9.3',
+    ismspControlName: '백업 및 복구관리',
     title: '정기 백업 및 365일 이내 복구 테스트 완료',
     severity: 'MEDIUM',
     lawReferences: [
       {
         lawId: 'LAW-ISMSP',
         lawName: 'ISMS-P 인증 등에 관한 고시',
-        article: '별표 7 (2.9.6)',
+        article: '별표 7 (2.9.3)',
         effectiveDate: '2024-07-24',
         summary: '시스템 및 데이터 가용성 보장을 위한 백업 절차 수립 및 정기적 복구 테스트 수행.',
       },
@@ -570,7 +571,7 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    ismspControlCode: '2.10.4',
+    ismspControlCode: '2.10.9',
     ismspControlName: '악성코드 통제',
     title: '악성코드 방지(백신/EDR) 자동 업데이트 및 실시간 감시 유지',
     severity: 'MEDIUM',
@@ -600,7 +601,7 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '3. 개인정보 처리단계별 요구사항',
-    ismspControlCode: '3.1.2',
+    ismspControlCode: '3.5.1',
     ismspControlName: '개인정보 처리방침 공개',
     title: '개인정보 처리방침 공개 및 최신화 유지',
     severity: 'HIGH',
@@ -632,8 +633,8 @@ export const INITIAL_RULES: EvaluationRule[] = [
     version: '2026.1',
     status: 'ACTIVE',
     domain: '3. 개인정보 처리단계별 요구사항',
-    ismspControlCode: '3.1.3',
-    ismspControlName: '동의 획득',
+    ismspControlCode: '3.1.1',
+    ismspControlName: '개인정보 수집·이용',
     title: '필수/선택 동의 구분 및 명확한 고지 절차 구현',
     severity: 'HIGH',
     lawReferences: [
@@ -745,19 +746,26 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
 
   // =========================================================================
-  // 4. 자동 수집 확장 항목 (통제항목 코드 미확정: TBD)
+  // 4. 자동 수집 확장 항목 (공식 ISMS-P 101개 통제항목 코드 매핑 완료)
   // =========================================================================
   {
     ruleId: 'RULE-TECH-013',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '네트워크 접근통제(보안그룹)',
+    ismspControlCode: '2.6.1',
+    ismspControlName: '네트워크 접근',
     title: '관리·DB 포트를 인터넷 전체(0.0.0.0/0)에 개방하지 않음',
     severity: 'CRITICAL',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-SAFE',
+        lawName: '개인정보의 안전성 확보조치 기준',
+        article: '제6조 제1항',
+        effectiveDate: '2026-07-01',
+        summary: '정보통신망을 통한 불법적인 접근 및 침해사고 방지를 위해 접근통제 및 불필요한 포트 개방 차단.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -771,15 +779,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-014',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '저장 데이터 암호화(클라우드)',
+    ismspControlCode: '2.7.1',
+    ismspControlName: '암호정책 적용',
     title: '클라우드 디스크(EBS)·DB(RDS) 저장 시 암호화 적용',
     severity: 'HIGH',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-SAFE',
+        lawName: '개인정보의 안전성 확보조치 기준',
+        article: '제7조 제1항',
+        effectiveDate: '2026-07-01',
+        summary: '개인정보 및 중요정보는 안전한 암호알고리즘으로 암호화하여 저장하여야 한다.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -793,15 +808,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-015',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '암호키 관리(KMS 키 교체)',
+    ismspControlCode: '2.7.2',
+    ismspControlName: '암호키 관리',
     title: 'KMS 고객관리형 키 자동 교체(로테이션) 적용',
     severity: 'MEDIUM',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-ISMSP',
+        lawName: 'ISMS-P 인증 등에 관한 고시',
+        article: '별표 7 (2.7.2)',
+        effectiveDate: '2024-07-24',
+        summary: '암호키의 생성·이용·보관·배포·교체·파기에 대한 안전한 절차를 수립·이행하여야 한다.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -815,15 +837,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-016',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '계정 관리(미사용 자격증명)',
+    ismspControlCode: '2.5.1',
+    ismspControlName: '사용자 계정 관리',
     title: '활성 자격증명 미사용 90일 이내 (내부 기준, 조정 가능)',
     severity: 'HIGH',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-SAFE',
+        lawName: '개인정보의 안전성 확보조치 기준',
+        article: '제5조 제1항',
+        effectiveDate: '2026-07-01',
+        summary: '업무 수행에 필요한 최소한의 범위로 접근권한을 부여하고 불필요·장기 미사용 계정을 적시 말소.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -837,15 +866,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-017',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '계정 관리(액세스 키 교체)',
+    ismspControlCode: '2.5.5',
+    ismspControlName: '특수 계정 및 권한 관리',
     title: 'IAM 액세스 키 사용 기간 90일 이내 (내부 기준, 조정 가능)',
     severity: 'MEDIUM',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-ISMSP',
+        lawName: 'ISMS-P 인증 등에 관한 고시',
+        article: '별표 7 (2.5.5)',
+        effectiveDate: '2024-07-24',
+        summary: '관리자·API 키 등 특수 계정 및 인증수단은 최소화하고 주기적으로 교체·통제하여야 한다.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -859,15 +895,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-018',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '이상행위 모니터링(위협 탐지)',
+    ismspControlCode: '2.11.3',
+    ismspControlName: '이상행위 분석 및 모니터링',
     title: '위협 탐지 서비스(GuardDuty 등) 활성화',
     severity: 'MEDIUM',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-ISMSP',
+        lawName: 'ISMS-P 인증 등에 관한 고시',
+        article: '별표 7 (2.11.3)',
+        effectiveDate: '2024-07-24',
+        summary: '침해사고 징후 및 이상행위를 실시간으로 탐지·모니터링하는 체계를 운영하여야 한다.',
+      },
+    ],
     applicability: {
       all: [{ fact: 'company.uses_cloud', op: '==', value: true }],
     },
@@ -881,15 +924,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-019',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '서버 접근통제(root 직접 접속)',
+    ismspControlCode: '2.6.2',
+    ismspControlName: '정보시스템 접근',
     title: 'SSH root 직접 로그인 차단 (PermitRootLogin no)',
     severity: 'HIGH',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-SAFE',
+        lawName: '개인정보의 안전성 확보조치 기준',
+        article: '제5조 제2항',
+        effectiveDate: '2026-07-01',
+        summary: '개인정보취급자별 개별 계정을 발급하고 공용·최고관리자 직접 접속을 제한하여야 한다.',
+      },
+    ],
     evaluation: {
       all: [{ fact: 'tech.ssh_root_login_disabled', op: '==', value: true }],
     },
@@ -900,15 +950,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-020',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '로그 관리(시각 동기화)',
+    ismspControlCode: '2.9.6',
+    ismspControlName: '시간 동기화',
     title: '시스템 시각 NTP 동기화',
     severity: 'MEDIUM',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-ISMSP',
+        lawName: 'ISMS-P 인증 등에 관한 고시',
+        article: '별표 7 (2.9.6)',
+        effectiveDate: '2024-07-24',
+        summary: '로그 기록 및 트랜잭션 시각의 정확성을 위해 모든 주요 정보시스템의 시각을 표준시(NTP)와 동기화하여야 한다.',
+      },
+    ],
     evaluation: {
       all: [{ fact: 'tech.time_sync_enabled', op: '==', value: true }],
     },
@@ -919,15 +976,22 @@ export const INITIAL_RULES: EvaluationRule[] = [
   },
   {
     ruleId: 'RULE-TECH-021',
-    version: '2026.2',
+    version: '2026.3',
     status: 'ACTIVE',
     domain: '2. 보호대책 요구사항',
-    // 통제항목 코드는 공식 인증기준 대조 전까지 TBD (검수 후 확정)
-    ismspControlCode: 'TBD',
-    ismspControlName: '네트워크 접근통제(호스트 방화벽)',
+    ismspControlCode: '2.10.1',
+    ismspControlName: '보안시스템 운영',
     title: '호스트 방화벽 활성화',
     severity: 'MEDIUM',
-    lawReferences: [],
+    lawReferences: [
+      {
+        lawId: 'LAW-SAFE',
+        lawName: '개인정보의 안전성 확보조치 기준',
+        article: '제6조 제1항',
+        effectiveDate: '2026-07-01',
+        summary: '침입차단시스템(방화벽) 등 접근통제 시스템을 설치·운영하여 비인가 접근을 차단하여야 한다.',
+      },
+    ],
     evaluation: {
       all: [{ fact: 'tech.host_firewall_enabled', op: '==', value: true }],
     },
@@ -936,4 +1000,5 @@ export const INITIAL_RULES: EvaluationRule[] = [
       action: 'firewalld 또는 ufw 를 활성화하고 필요한 포트만 허용하십시오.',
     },
   },
+  ...EXTENDED_RULES,
 ];

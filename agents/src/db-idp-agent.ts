@@ -1,18 +1,26 @@
 import { runCollectorAgent, type AgentDefinition } from './baseAgent.js';
 import { isDemoMode } from './collect.js';
 import { dbIdpCollectors } from './collectors/factsFile.js';
+import { createPostgresCollector } from './collectors/dbLive.js';
+import { createEntraIdCollector, createOktaCollector } from './collectors/idpLive.js';
 import os from 'node:os';
 
-/** 실수집 정의: 운영자 점검 도구가 내보낸 설정 메타데이터 JSON 파일을 읽는다 (AGENT_*_FACTS_PATH). */
+/** 실수집 정의: PostgreSQL·Okta·Entra ID 직접 수집기 + 운영자 팩트 JSON 파일(AGENT_*_FACTS_PATH) 수집기를 함께 구동한다. */
 export function createDbIdpDefinition(): AgentDefinition {
+  const collectors = [
+    createPostgresCollector(),
+    createOktaCollector(),
+    createEntraIdCollector(),
+    ...dbIdpCollectors,
+  ];
   return {
     hostIdentifier: process.env.AGENT_HOST_ID ?? os.hostname(),
     displayName: process.env.AGENT_DISPLAY_NAME ?? 'DB·IdP Agent',
     agentType: 'AGENT_TYPE_DB_INSPECTOR',
     networkZone: 'NETWORK_ZONE_INTERNAL_DB',
-    capabilities: dbIdpCollectors.map((c) => c.name),
-    labels: { mode: 'facts-file' },
-    collectors: dbIdpCollectors,
+    capabilities: collectors.map((c) => c.name),
+    labels: { mode: 'live-and-facts-file' },
+    collectors,
   };
 }
 

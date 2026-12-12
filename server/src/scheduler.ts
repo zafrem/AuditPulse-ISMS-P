@@ -1,5 +1,7 @@
 import { llmConfigured } from './engine/llm.js';
 import { runDeterministicEvaluation } from './engine/evaluator.js';
+import { syncActionItemsFromEvaluation } from './engine/actions.js';
+import type { NotificationDispatcher } from './engine/notifications.js';
 import type { AuditPulseStore } from './db.js';
 import type { EvaluationRun, SchedulerStatus } from './types.js';
 
@@ -14,6 +16,7 @@ export class ContinuousMonitor {
   constructor(
     private readonly store: AuditPulseStore,
     defaultIntervalSeconds = 300,
+    private readonly notifier?: NotificationDispatcher,
   ) {
     this.intervalSeconds = Math.max(10, defaultIntervalSeconds);
   }
@@ -33,12 +36,17 @@ export class ContinuousMonitor {
     });
 
     this.store.saveEvaluationRun(run);
+    syncActionItemsFromEvaluation(this.store, run);
     this.store.addAuditLog(
       actor,
       'EVALUATION_EXECUTED',
       run.id,
       `트리거=${trigger}, 준수율=${run.summary.complianceRate}%, 미충족=${run.summary.failCount + run.summary.partialCount}건, 만료임박=${run.summary.warnCount}건`,
     );
+
+    if (this.notifier && trigger !== 'INITIAL') {
+      void this.notifier.notifyFromEvaluation(run).catch(() => {});
+    }
 
     if (trigger === 'SCHEDULED') {
       this.lastRunAt = run.executedAt;

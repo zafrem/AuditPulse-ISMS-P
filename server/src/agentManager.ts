@@ -9,6 +9,7 @@ import { aggregateAgentFacts } from './engine/aggregator.js';
 import { mergeFacts } from './engine/merge.js';
 import type { AuditPulseStore } from './db.js';
 import type { ContinuousMonitor } from './scheduler.js';
+import type { NotificationDispatcher } from './engine/notifications.js';
 import type {
   AgentCollectorHealth,
   AgentFactObservationRecord,
@@ -103,6 +104,7 @@ export class AgentManagerCore {
     private readonly store: AuditPulseStore,
     private readonly monitor: ContinuousMonitor,
     private readonly enrollmentToken = DEFAULT_ENROLLMENT_TOKEN,
+    private readonly notifier?: NotificationDispatcher,
   ) {
     if (isProduction() && (enrollmentToken === DEV_ENROLLMENT_TOKEN || enrollmentToken.length < 16)) {
       throw new Error('운영 환경에서는 AGENT_ENROLLMENT_TOKEN을 기본값이 아닌 16자 이상의 값으로 설정해야 합니다.');
@@ -387,6 +389,17 @@ export class AgentManagerCore {
           agent.agentId,
           `${agent.displayName} (${agent.hostIdentifier}) 3주기 연속 Heartbeat 미응답`,
         );
+        if (this.notifier) {
+          void this.notifier
+            .dispatch({
+              eventType: 'AGENT_OFFLINE',
+              title: `에이전트 오프라인 감지: ${agent.displayName}`,
+              summary: `${agent.displayName} (${agent.hostIdentifier}, ${agent.networkZone})가 3주기 연속 Heartbeat에 응답하지 않았습니다.`,
+              details: [`에이전트 ID: ${agent.agentId}`, `마지막 Heartbeat: ${agent.lastHeartbeatAt}`],
+              dedupKey: `offline:${agent.agentId}`,
+            })
+            .catch(() => {});
+        }
         marked += 1;
       }
     }

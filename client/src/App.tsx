@@ -6,18 +6,21 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  KeyRound,
   LayoutDashboard,
+  ListChecks,
   Radio,
   Scale,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from './api';
+import { api, clearApiToken, hasApiToken, setApiToken } from './api';
 import { Dashboard } from './components/Dashboard';
 import { PostureForm } from './components/PostureForm';
 import { LawRulesPanel } from './components/LawRulesPanel';
 import { AgentsPanel } from './components/AgentsPanel';
 import { AuditLogPanel } from './components/AuditLogPanel';
 import { InventoryPanel } from './components/InventoryPanel';
+import { ActionsAlertsPanel } from './components/ActionsAlertsPanel';
 import type {
   AgentsOverviewResponse,
   AuditLogEntry,
@@ -31,12 +34,16 @@ import type {
   SchedulerStatus,
 } from './types';
 
-type Tab = 'dashboard' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
+type Tab = 'dashboard' | 'actions' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
 
 const TAB_META: Record<Tab, { title: string; subtitle: string }> = {
   dashboard: {
     title: '컴플라이언스 대시보드 · 리포트',
     subtitle: 'ISMS-P 3대 영역 준수율, 상시 자동 분석 상태 및 공식 리포트·심사 제출 자료 추출',
+  },
+  actions: {
+    title: '개선 과제 · 외부 알림',
+    subtitle: '미충족·만료임박 항목 개선 과제 추적 및 Slack/Webhook·정기 리포트 자동 발송 관리',
   },
   posture: {
     title: '정형 현황 입력 · 자동 수집',
@@ -72,17 +79,23 @@ export default function App() {
   const [rules, setRules] = useState<EvaluationRule[]>([]);
   const [proposals, setProposals] = useState<RuleDraftProposal[]>([]);
   const [agentsData, setAgentsData] = useState<AgentsOverviewResponse | null>(null);
+  const [openActionCount, setOpenActionCount] = useState<number>(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [authInfo, setAuthInfo] = useState<{ authEnabled: boolean; actor: { name: string; role: string } } | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [schemaRes, postureRes, evalRes, lawRes, schedRes, agentsRes, logRes] = await Promise.all([
+    const [schemaRes, postureRes, evalRes, lawRes, schedRes, agentsRes, actionsRes, logRes, meRes] = await Promise.all([
       api.getSchema(),
       api.getPosture(),
       api.getEvaluations(),
       api.getLaws(),
       api.getScheduler(),
       api.getAgents(),
+      api.getActions(),
       api.getAuditLogs(),
+      api.getAuthMe().catch(() => null),
     ]);
     setSchema(schemaRes.fields);
     setPosture(postureRes);
@@ -94,7 +107,9 @@ export default function App() {
     setProposals(lawRes.proposals);
     setScheduler(schedRes);
     setAgentsData(agentsRes);
+    setOpenActionCount(actionsRes.summary.open + actionsRes.summary.inProgress);
     setAuditLogs(logRes.logs);
+    if (meRes) setAuthInfo(meRes);
   }, []);
 
   useEffect(() => {
@@ -140,6 +155,13 @@ export default function App() {
                 {evaluation && (
                   <span className="nav-badge nav-badge-cyan tabular">{evaluation.summary.complianceRate}%</span>
                 )}
+              </button>
+
+              <button className={`nav-tab ${tab === 'actions' ? 'active' : ''}`} onClick={() => setTab('actions')}>
+                <span className="nav-tab-left">
+                  <ListChecks size={17} /> 개선 과제 · 알림
+                </span>
+                {openActionCount > 0 && <span className="nav-badge tabular">{openActionCount}</span>}
               </button>
 
               <button className={`nav-tab ${tab === 'posture' ? 'active' : ''}`} onClick={() => setTab('posture')}>
@@ -222,6 +244,18 @@ export default function App() {
                 <Building2 size={14} /> {posture.companyName}
               </span>
             )}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              title="API 인증 토큰 설정 및 역할 확인"
+              onClick={() => {
+                setTokenInput('');
+                setShowAuthModal(true);
+              }}
+            >
+              <KeyRound size={14} />{' '}
+              {authInfo ? `${authInfo.actor.name} (${authInfo.actor.role})` : '토큰 인증'}
+            </button>
             {evaluation && (
               <>
                 <button
@@ -265,6 +299,8 @@ export default function App() {
             />
           )}
 
+          {tab === 'actions' && <ActionsAlertsPanel onUpdated={loadAll} />}
+
           {tab === 'posture' && <PostureForm schema={schema} posture={posture} onChanged={loadAll} />}
 
           {tab === 'inventory' && <InventoryPanel />}
@@ -284,6 +320,62 @@ export default function App() {
           {tab === 'audit' && <AuditLogPanel logs={auditLogs} />}
         </main>
       </div>
+
+      {/* API 인증 토큰 로그인/전환 모달 */}
+      {showAuthModal && (
+        <div className="modal-backdrop">
+          <form
+            className="modal-card"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setApiToken(tokenInput);
+              setShowAuthModal(false);
+              await loadAll().catch(() => {});
+            }}
+          >
+            <h3>API 토큰 인증 및 역할 전환</h3>
+            <p className="text-sm text-muted" style={{ margin: 0 }}>
+              현재 상태:{' '}
+              <strong>
+                {authInfo
+                  ? `${authInfo.actor.name} · ${authInfo.actor.role} (${authInfo.authEnabled ? '운영 토큰 인증 활성' : '개발 모드'})`
+                  : '미인증'}
+              </strong>
+            </p>
+            <label className="form-field-row">
+              <span>Bearer API 토큰 (서버 AUDITPULSE_API_TOKENS에 등록된 값)</span>
+              <input
+                type="password"
+                className="input-text"
+                placeholder="토큰 입력..."
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+              />
+            </label>
+            <div className="modal-actions">
+              {hasApiToken() && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={async () => {
+                    clearApiToken();
+                    setShowAuthModal(false);
+                    await loadAll().catch(() => {});
+                  }}
+                >
+                  토큰 삭제 (로그아웃)
+                </button>
+              )}
+              <button type="button" className="btn btn-outline" onClick={() => setShowAuthModal(false)}>
+                닫기
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={!tokenInput.trim()}>
+                적용
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

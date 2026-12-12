@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CloudDownload, FileCode, Save, Upload } from 'lucide-react';
+import { CloudDownload, Download, FileCode, Lock, Save, Search, Upload } from 'lucide-react';
 import { api, FactConflictError } from '../api';
 import { OVERRIDE_REASON_LABELS } from '../types';
 import type { FactConflict, FactFieldDefinition, OverrideReasonCode, PostureSnapshot } from '../types';
@@ -16,6 +16,8 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
   const [activeCategory, setActiveCategory] = useState<'company_profile' | 'technical' | 'administrative'>(
     'company_profile',
   );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyUnfilled, setOnlyUnfilled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +47,18 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
   };
 
   const groupedFields = useMemo(() => {
-    const filtered = schema.filter((f) => f.category === activeCategory);
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = schema.filter((f) => {
+      if (f.category !== activeCategory) return false;
+      if (onlyUnfilled && values[f.key] !== null && values[f.key] !== undefined) return false;
+      if (!q) return true;
+      return (
+        f.label.toLowerCase().includes(q) ||
+        f.section.toLowerCase().includes(q) ||
+        f.key.toLowerCase().includes(q) ||
+        f.description.toLowerCase().includes(q)
+      );
+    });
     const map = new Map<string, FactFieldDefinition[]>();
     for (const f of filtered) {
       const list = map.get(f.section) ?? [];
@@ -53,7 +66,16 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
       map.set(f.section, list);
     }
     return Array.from(map.entries());
-  }, [schema, activeCategory]);
+  }, [schema, activeCategory, searchQuery, onlyUnfilled, values]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { company_profile: { total: 0, filled: 0 }, technical: { total: 0, filled: 0 }, administrative: { total: 0, filled: 0 } };
+    for (const f of schema) {
+      counts[f.category].total += 1;
+      if (values[f.key] !== null && values[f.key] !== undefined) counts[f.category].filled += 1;
+    }
+    return counts;
+  }, [schema, values]);
 
   const handleSave = async () => {
     setBusy(true);
@@ -253,25 +275,48 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
           </button>
         </div>
 
-        <div className="subtabs">
-          <button
-            className={`subtab ${activeCategory === 'company_profile' ? 'active' : ''}`}
-            onClick={() => setActiveCategory('company_profile')}
-          >
-            1. 기업 프로필 (적용대상 분기)
-          </button>
-          <button
-            className={`subtab ${activeCategory === 'technical' ? 'active' : ''}`}
-            onClick={() => setActiveCategory('technical')}
-          >
-            2. 기술적 보호대책 (설정값)
-          </button>
-          <button
-            className={`subtab ${activeCategory === 'administrative' ? 'active' : ''}`}
-            onClick={() => setActiveCategory('administrative')}
-          >
-            3. 관리적·개인정보 통제 & 증적
-          </button>
+        <div className="subtabs" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="btn-row">
+            <button
+              className={`subtab ${activeCategory === 'company_profile' ? 'active' : ''}`}
+              onClick={() => setActiveCategory('company_profile')}
+            >
+              1. 기업 프로필 ({categoryCounts.company_profile.filled}/{categoryCounts.company_profile.total})
+            </button>
+            <button
+              className={`subtab ${activeCategory === 'technical' ? 'active' : ''}`}
+              onClick={() => setActiveCategory('technical')}
+            >
+              2. 기술적 보호대책 ({categoryCounts.technical.filled}/{categoryCounts.technical.total})
+            </button>
+            <button
+              className={`subtab ${activeCategory === 'administrative' ? 'active' : ''}`}
+              onClick={() => setActiveCategory('administrative')}
+            >
+              3. 관리적·개인정보 통제 ({categoryCounts.administrative.filled}/{categoryCounts.administrative.total})
+            </button>
+          </div>
+          <div className="search-bar">
+            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, color: '#64748b' }} />
+              <input
+                type="text"
+                className="input-text"
+                style={{ paddingLeft: 30, width: 210 }}
+                placeholder="통제코드(예: 2.8)·항목 검색..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <label className="check-chip">
+              <input
+                type="checkbox"
+                checked={onlyUnfilled}
+                onChange={(e) => setOnlyUnfilled(e.target.checked)}
+              />
+              <span>미입력만 보기</span>
+            </label>
+          </div>
         </div>
 
         <div className="stack-md">
@@ -385,23 +430,41 @@ export const PostureForm: React.FC<PostureFormProps> = ({ schema, posture, onCha
                               <>
                                 증적: <strong>{ev.fileName}</strong> (승인 {ev.approvedDate}, 주기 {ev.renewalCycleDays}
                                 일)
+                                {ev.encrypted && (
+                                  <span className="badge badge-pass" style={{ marginLeft: 6, padding: '1px 6px' }}>
+                                    <Lock size={10} /> AES-256-GCM
+                                  </span>
+                                )}
                               </>
                             ) : (
                               <span className="text-fail">필수 증적 미등록</span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-outline"
-                            onClick={() => {
-                              setEvidenceTarget(field);
-                              setEvDate(ev?.approvedDate ?? new Date().toISOString().slice(0, 10));
-                              setEvCycle(ev?.renewalCycleDays ?? field.defaultRenewalDays ?? 365);
-                              setEvOwner(ev?.owner ?? '보안기획팀');
-                            }}
-                          >
-                            증적 등록/갱신
-                          </button>
+                          <div className="btn-row">
+                            {ev?.storedPath && (
+                              <button
+                                type="button"
+                                className="btn btn-xs btn-outline"
+                                onClick={() =>
+                                  void api.downloadEvidence(field.key, ev.fileName).catch((e) => setError((e as Error).message))
+                                }
+                              >
+                                <Download size={11} /> 다운로드
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-xs btn-outline"
+                              onClick={() => {
+                                setEvidenceTarget(field);
+                                setEvDate(ev?.approvedDate ?? new Date().toISOString().slice(0, 10));
+                                setEvCycle(ev?.renewalCycleDays ?? field.defaultRenewalDays ?? 365);
+                                setEvOwner(ev?.owner ?? '보안기획팀');
+                              }}
+                            >
+                              증적 등록/갱신
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

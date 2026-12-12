@@ -8,6 +8,7 @@ import { createInitialPostureSnapshot } from './engine/schema.js';
 import { INITIAL_RULES, INITIAL_RULESET_VERSION } from './engine/rules.js';
 import { INITIAL_LAW_BASELINES } from './engine/lawSync.js';
 import type {
+  ActionItemRecord,
   AgentFactObservationRecord,
   AgentNodeRecord,
   AgentReportSummary,
@@ -15,6 +16,7 @@ import type {
   EvaluationRule,
   EvaluationRun,
   LawBaseline,
+  NotificationDeliveryRecord,
   PostureSnapshot,
   QueuedAgentCommand,
   RuleDraftProposal,
@@ -163,6 +165,24 @@ export class AuditPulseStore {
         delivered INTEGER NOT NULL DEFAULT 0,
         payload_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS action_items (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT UNIQUE NOT NULL,
+        status TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS notification_deliveries (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        sent_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
     `);
   }
 
@@ -180,15 +200,33 @@ export class AuditPulseStore {
       }
       this.setMeta('ruleset_version', INITIAL_RULESET_VERSION);
     } else {
-      // 기존 DB 마이그레이션: 새로 추가된 내장 규칙만 보충한다. (이미 있는 규칙·승인된 개정은 덮어쓰지 않음)
-      const existing = new Set(this.getAllRules().map((r) => r.ruleId));
-      const missing = INITIAL_RULES.filter((r) => !existing.has(r.ruleId));
+      // 기존 DB 마이그레이션: 새로 추가된 내장 규칙 보충 및 TBD 코드 규칙을 공식 코드로 업그레이드
+      const existingMap = new Map(this.getAllRules().map((r) => [r.ruleId, r]));
+      const missing = INITIAL_RULES.filter((r) => !existingMap.has(r.ruleId));
+      const upgraded: string[] = [];
       for (const rule of missing) {
         this.upsertRule(rule);
       }
-      if (missing.length > 0) {
+      for (const builtin of INITIAL_RULES) {
+        const cur = existingMap.get(builtin.ruleId);
+        if (cur && cur.ismspControlCode === 'TBD' && builtin.ismspControlCode !== 'TBD') {
+          this.upsertRule({
+            ...cur,
+            ismspControlCode: builtin.ismspControlCode,
+            ismspControlName: builtin.ismspControlName,
+            lawReferences: cur.lawReferences.length > 0 ? cur.lawReferences : builtin.lawReferences,
+          });
+          upgraded.push(builtin.ruleId);
+        }
+      }
+      if (missing.length > 0 || upgraded.length > 0) {
         this.setMeta('ruleset_version', INITIAL_RULESET_VERSION);
-        this.addAuditLog('SYSTEM', 'RULESET_MIGRATED', INITIAL_RULESET_VERSION, `내장 규칙 ${missing.length}건 추가: ${missing.map((r) => r.ruleId).join(', ')}`);
+        this.addAuditLog(
+          'SYSTEM',
+          'RULESET_MIGRATED',
+          INITIAL_RULESET_VERSION,
+          `내장 규칙 추가=${missing.length}건, TBD 코드 공식화=${upgraded.length}건`,
+        );
       }
     }
 
@@ -577,5 +615,54 @@ export class AuditPulseStore {
       this.db.prepare('UPDATE agent_commands SET delivered = 1 WHERE command_id = ?').run(r.command_id);
     }
     return cmds;
+  }
+
+  // === 개선 과제 (Action Items) ===
+
+  upsertActionItem(item: ActionItemRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO action_items (id, rule_id, status, severity, due_date, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(rule_id) DO UPDATE SET
+           status = excluded.status,
+           severity = excluded.severity,
+           due_date = excluded.due_date,
+           updated_at = excluded.updated_at,
+           payload_json = excluded.payload_json`,
+      )
+      .run(item.id, item.ruleId, item.status, item.severity, item.dueDate, item.updatedAt, JSON.stringify(item));
+  }
+
+  getActionItemById(id: string): ActionItemRecord | null {
+    const row = this.db.prepare('SELECT payload_json FROM action_items WHERE id = ?').get(id) as
+      | { payload_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.payload_json) as ActionItemRecord) : null;
+  }
+
+  listActionItems(): ActionItemRecord[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM action_items ORDER BY updated_at DESC')
+      .all() as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as ActionItemRecord);
+  }
+
+  // === 외부 알림 발송 이력 ===
+
+  saveNotificationDelivery(record: NotificationDeliveryRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO notification_deliveries (id, event_type, status, sent_at, payload_json)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(record.id, record.eventType, record.status, record.sentAt, JSON.stringify(record));
+  }
+
+  listNotificationDeliveries(limit = 50): NotificationDeliveryRecord[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM notification_deliveries ORDER BY sent_at DESC LIMIT ?')
+      .all(limit) as Array<{ payload_json: string }>;
+    return rows.map((r) => JSON.parse(r.payload_json) as NotificationDeliveryRecord);
   }
 }

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { History, Search } from 'lucide-react';
+import { History, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { api } from '../api';
 import type { AuditLogEntry } from '../types';
 
 interface AuditLogPanelProps {
@@ -9,6 +10,26 @@ interface AuditLogPanelProps {
 export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({ logs }) => {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('ALL');
+  const [verifying, setVerifying] = useState(false);
+  const [verifyRes, setVerifyRes] = useState<{
+    ok: boolean;
+    mode: string;
+    checkedLines: number;
+    issues: Array<{ line?: number; message: string }>;
+  } | null>(null);
+  const [verifyErr, setVerifyErr] = useState<string | null>(null);
+
+  const handleVerify = async () => {
+    setVerifying(true);
+    setVerifyErr(null);
+    try {
+      setVerifyRes(await api.verifyAuditLogs());
+    } catch (e) {
+      setVerifyErr((e as Error).message);
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -41,6 +62,9 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({ logs }) => {
         </div>
 
         <div className="search-bar">
+          <button className="btn btn-sm btn-primary" onClick={handleVerify} disabled={verifying}>
+            <ShieldCheck size={14} /> {verifying ? '검증 중...' : '해시체인 무결성 검증'}
+          </button>
           <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
             <Search size={14} style={{ position: 'absolute', left: 10, color: '#64748b' }} />
             <input
@@ -71,6 +95,25 @@ export const AuditLogPanel: React.FC<AuditLogPanelProps> = ({ logs }) => {
           </div>
         </div>
       </div>
+
+      {verifyErr && (
+        <div className="alert alert-error" style={{ marginBottom: 12 }}>
+          무결성 검증 오류: {verifyErr}
+        </div>
+      )}
+      {verifyRes && (
+        <div
+          className={`alert ${verifyRes.ok ? 'alert-success' : 'alert-error'}`}
+          style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+        >
+          {verifyRes.ok ? <ShieldCheck size={16} /> : <ShieldAlert size={16} />}
+          <span>
+            <strong>{verifyRes.ok ? '감사 로그 해시체인 정상' : '감사 로그 변조·불일치 탐지'}</strong> (모드:{' '}
+            <code>{verifyRes.mode}</code> · 검증 줄 수: <strong className="tabular">{verifyRes.checkedLines}</strong>)
+            {verifyRes.issues.length > 0 && ` — ${verifyRes.issues.map((i) => i.message).join(' / ')}`}
+          </span>
+        </div>
+      )}
 
       <div className="table-wrap">
         <table className="data-table">

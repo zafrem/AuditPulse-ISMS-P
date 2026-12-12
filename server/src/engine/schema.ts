@@ -1,6 +1,7 @@
 import type { EvidenceRecord, FactEntry, FactFieldDefinition, InputSource, PostureSnapshot } from '../types.js';
+import { EXTENDED_FACT_SCHEMA } from './extendedControls.js';
 
-export const FACT_SCHEMA_VERSION = '1.0.0';
+export const FACT_SCHEMA_VERSION = '2.0.0';
 
 export const FACT_SCHEMA: FactFieldDefinition[] = [
   // === 1. 기업 프로필 (적용 대상 자동 판별용) ===
@@ -507,6 +508,7 @@ export const FACT_SCHEMA: FactFieldDefinition[] = [
     defaultValue: false,
     visibleWhen: [{ fact: 'company.cross_border_transfer', op: '==', value: true }],
   },
+  ...EXTENDED_FACT_SCHEMA,
 ];
 
 const FIELD_MAP = new Map(FACT_SCHEMA.map((f) => [f.key, f]));

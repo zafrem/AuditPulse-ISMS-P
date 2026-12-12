@@ -69,6 +69,10 @@ export interface EvidenceRecord {
   owner: string;
   sha256: string;
   uploadedAt: string;
+  storedPath?: string;
+  encrypted?: boolean;
+  mimeType?: string;
+  fileSize?: number;
 }
 
 export interface PostureSnapshot {
@@ -382,4 +386,65 @@ export interface InventoryRecommendationReport {
   missingSystemTypes: Array<{ type: string; reason: string; unknownRules: number }>;
   manualFacts: string[];
   notice: string;
+}
+
+export type ActionItemStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+
+export interface ActionItemRecord {
+  id: string;
+  ruleId: string;
+  ismspControlCode: string;
+  domain: string;
+  title: string;
+  actionGuide: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  evaluationStatus: EvaluationStatus;
+  reason: string;
+  status: ActionItemStatus;
+  assignee: string;
+  dueDate: string;
+  note: string;
+  sourceEvaluationId: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ActionItemsResponse {
+  summary: {
+    total: number;
+    open: number;
+    inProgress: number;
+    resolved: number;
+    overdue: number;
+  };
+  items: ActionItemRecord[];
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  channelType: 'SLACK' | 'WEBHOOK';
+  webhookUrl: string;
+  webhookConfigured?: boolean;
+  events: {
+    EVIDENCE_EXPIRING: boolean;
+    LAW_AMENDMENT: boolean;
+    AGENT_OFFLINE: boolean;
+    EVALUATION_REGRESSION: boolean;
+    SCHEDULED_REPORT: boolean;
+  };
+  scheduledReportIntervalHours: number;
+  lastScheduledReportAt: string | null;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  eventType: string;
+  channelType: 'SLACK' | 'WEBHOOK';
+  title: string;
+  summary: string;
+  status: 'SENT' | 'DRY_RUN' | 'FAILED';
+  httpStatus: number | null;
+  errorMessage: string | null;
+  sentAt: string;
 }

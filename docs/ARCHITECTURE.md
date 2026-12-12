@@ -8,18 +8,18 @@
 
 ```
  ┌──────────────── 입력 ────────────────┐   ┌─────────── 서버 (Node.js, 단일 프로세스) ───────────┐   ┌──── 출력(리포트) ────┐
- │ 웹 폼 / 파일 업로드 / 구성 파일 import │──▶│ 팩트 병합 (merge.ts)                                  │   │ 진단 리포트           │
- │ 클라우드 커넥터(샘플)                 │   │   자동 수집값 > 수동값, 신선도(freshness.ts)           │──▶│  PDF·Excel·CSV·MD·JSON│
- │ 에이전트 3종 (gRPC)                  │──▶│ 집계 (aggregator.ts): 여러 에이전트 값 → 최악값        │   │ 심사 제출 자료         │
- │  - 클라우드(AWS)  - 호스트            │   │            │                                          │   │  Excel·MD·JSON        │
- │  - DB·IdP (점검 결과 JSON 파일)       │   │            ▼                                          │   │ 법령 점검 체크리스트    │
+ │ 웹 폼 / 파일 업로드 / 구성 파일 import │──▶│ 팩트 병합 (merge.ts) · 증적 AES-256-GCM 암호화        │   │ 진단 리포트           │
+ │ 에이전트 (gRPC, 3단계 수집 모드)       │──▶│   자동 수집값 > 수동값, 신선도(freshness.ts)           │──▶│  PDF·Excel·CSV·MD·JSON│
+ │  - 직접: AWS / Host / DB·IdP          │   │ 집계 (aggregator.ts): 여러 에이전트 값 → 최악값        │   │ 심사 제출 자료         │
+ │  - 허브: DataHub (Splunk·Snowflake)   │   │            │                                          │   │  Excel·MD·JSON        │
+ │  - 푸시: Log Receiver (EDR/MDM 등)    │   │            ▼                                          │   │ 법령 점검 체크리스트    │
  └──────────────────────────────────────┘   │ 현황(posture) 저장 ─▶ 규칙 엔진 (evaluator.ts)        │   │  MD·JSON              │
-                                            │                         3값 논리 → EvaluationRun 저장   │   │ 법령 대조 분석(AI 보조) │
- ┌──────────────── 법령 ────────────────┐   │                                   │                    │   │  MD·JSON              │
+                                            │   105개 규칙(101개 기준 100%) → EvaluationRun 저장     │   │ 법령 대조 분석(AI 보조) │
+ ┌──────────────── 법령 ────────────────┐   │   개선 과제(actions.ts) · Slack/Webhook 알림           │   │  MD·JSON              │
  │ laws/*.md · 국가법령정보센터 Open API  │──▶│ 법령 파이프라인: 조문 파싱→스냅샷→Diff→영향 규칙→초안  │   │ 법령 변경 영향도       │
  └──────────────────────────────────────┘   │ 법령 점검 템플릿(공통) ─ 승인 ─▶ 엔진 판정으로 채움     │   │ 통제 커버리지          │
                                             │ Claude API (선택): 템플릿 생성·대조 분석·초안 제안      │   └──────────────────────┘
-                                            │ SQLite (data/) · 감사 로그                            │
+                                            │ SQLite (data/) · 해시체인 감사 로그 (audit.jsonl)       │
                                             └───────────────────────────────────────────────────────┘
 ```
 
@@ -33,6 +33,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 진단 리포트 | `GET /api/v1/reports/:evalId?format=` | pdf, xlsx, csv, json, md | `reports/pdf.ts`, `excel.ts`(xlsx·csv), `text.ts`(json·md) | `EvaluationRun`, 법령 기준 | 없음 | 전체 역할 |
 | 심사 제출 자료 | `GET /api/v1/certification/package?format=` | xlsx, md, json | `reports/certification.ts` | 최신 `EvaluationRun`, 규칙, 통제 마스터(CSV), 에이전트 관측값, 법령 기준 | 없음 | 관리자·컴플라이언스·감사 |
+| 상시 점검 운영 리포트 | `GET /api/v1/reports/continuous?days=30&format=` | xlsx, md, json | `reports/continuous.ts` | 기간 내 평가 추이·Drift, 개선 과제, 증적 만료 일정, 에이전트·수집기 상태, 감사 체인 검증 | 없음 | 전체 역할 |
 | 법령 점검 체크리스트 | `GET /api/v1/checklist?format=` | md, json | `engine/lawTemplate.ts` (`fillTemplates`) | 승인된 템플릿 + 최신 `EvaluationRun` | 없음(템플릿 생성 때만) | 관리자·컴플라이언스·감사 |
 | 법령·현황 대조 분석 | `POST /api/v1/analysis/law-gap`, `GET /analysis/reports/:id?format=` | md, json | `engine/lawGapAnalysis.ts` | 법령 스냅샷 + 관련 규칙 판정·관측 팩트(익명) | **사용** | 관리자·컴플라이언스 |
 | 법령 변경 영향도 | `GET /api/v1/laws/changes` | json (화면 표시) | `engine/lawDiff.ts` | 조문 스냅샷 Diff + 규칙의 법령 참조 | 없음 | 전체 역할 |
@@ -80,21 +81,31 @@
 | `db.ts` | SQLite 저장소(`data/`). 테이블: 현황 스냅샷, 규칙, 법령 기준, 규칙 초안, 평가 결과, 감사 로그, 메타, 에이전트와 보고·최신 팩트·명령, 법령 스냅샷·변경 이력, LLM 캐시, 분석 리포트 |
 | `scheduler.ts` | `ContinuousMonitor`: 주기·이벤트 평가 실행과 저장 |
 | `agentManager.ts` | gRPC 서버. 에이전트 등록·인증·보고 수신·Heartbeat·오프라인 판정 |
-| `engine/schema.ts` | 팩트 정의(키, 타입, 선택지, 단위, 증적 필요 여부). 입력 폼과 검증의 단일 원천 |
-| `engine/rules.ts` | 내장 규칙 `INITIAL_RULES`와 규칙셋 버전 |
+| `engine/schema.ts`, `extendedControls.ts` | 팩트 정의(키, 타입, 선택지, 단위, 증적 필요 여부) 및 ISMS-P 101개 확장 통제 스키마·규칙 |
+| `engine/rules.ts` | 내장 규칙 `INITIAL_RULES`(105개, 101개 기준 100%)와 규칙셋 버전 |
 | `engine/evaluator.ts`, `merge.ts`, `freshness.ts`, `aggregator.ts` | 3장의 2~5단계 |
+| `engine/actions.ts`, `notifications.ts` | 개선 과제(Action Item) 자동 생성·해소·추적 및 Slack/Webhook 알림 발송 |
+| `engine/crypto.ts`, `auditExport.ts`, `provenance.ts` | 증적 AES-256-GCM 암복호화, 감사 로그 해시체인 JSONL 내보내기·검증, 리포트 출처 요약 |
+| `engine/inventory.ts` | 운영 시스템 데이터 인벤토리 및 `UNKNOWN` 해소용 수집기 연동 추천 |
 | `engine/configParser.ts` | 구성 파일(JSON/YAML) → 팩트 매핑 |
 | `engine/lawParser.ts`, `lawDiff.ts`, `lawPipeline.ts`, `lawSync.ts` | 법령 수집·파싱·Diff·영향 규칙·규칙 초안 |
 | `engine/lawTemplate.ts` | 법령 점검 템플릿 생성·승인과 회사별 채움 |
 | `engine/lawGapAnalysis.ts`, `llm.ts` | Claude 호출, 설정, 사용량 기록, 분석 결과 캐시 |
 | `engine/ruleValidation.ts` | 규칙 스키마 검증(규칙 수동 편집·AI 초안 반영 전) |
-| `engine/controls.ts` | 통제 마스터 CSV 로드, 커버리지 계산 |
+| `engine/controls.ts` | 통제 마스터 CSV(`docs/ismsp-controls.csv`) 로드, 커버리지 계산 |
 | `reports/*` | 리포트 생성기 |
 
 ### 4.2 에이전트 (`agents/src`)
 - `baseAgent.ts`가 gRPC 등록, 주기 보고, Heartbeat, 인증 만료 시 재등록을 담당합니다. 각 에이전트는 `Collector[]`만 정의합니다.
 - 수집기는 값을 판단할 수 없으면 `CollectorSkip`을 던지고, 이 경우 해당 팩트는 보고되지 않아 서버에서 `UNKNOWN`이 됩니다. 수집기별 상태(OK/WARNING/ERROR)가 Heartbeat로 전달되어 운영현황 리포트에 나옵니다.
-- 종류: 클라우드(`collectors/aws.ts`, AWS 읽기 전용 조회), 호스트(`collectors/host.ts`, 설정 파일·점검 결과 파일 읽기), DB·IdP(`collectors/factsFile.ts`, 운영자의 점검 도구가 만든 JSON을 읽음).
+- 종류:
+  - 클라우드(`collectors/aws.ts`, AWS 읽기 전용 조회)
+  - 호스트(`collectors/host.ts`, 설정 파일·점검 결과 파일 읽기)
+  - DB·IdP(`collectors/dbLive.ts`, `collectors/idpLive.ts`, `collectors/factsFile.ts`)
+  - **DataHub (`datahub-agent.ts` + `collectors/datahub.ts`)**: 회사에 이미 **Splunk(SIEM) 또는 Snowflake(Security Data Lake)** 등 중앙 데이터 허브가 있을 때, 개별 시스템 N개에 직접 붙지 않고 **선언형 YAML 쿼리 팩(`queries/*.yaml`)**으로 집계 결과 1행(`val`, `observed_at`)만 조회해 기존 gRPC `ReportFacts`로 보고합니다.
+    - 회사별 스키마 차이는 코드 수정 없이 YAML의 `vars` 치환, 컬럼 매핑(`valueColumn`, `observedAtColumn`), `valueMap`으로 흡수합니다.
+    - 실행 전 Read-Only 가드(DML/DDL·파괴적 SPL 차단)와 결과 1행·최대 길이 가드(개인정보 원문 덤프 차단)를 강제하며, `observed_at`이 `maxAgeHours`를 초과하면 업스트림 적재 지연으로 간주해 `UNKNOWN` 처리합니다.
+  - **초경량 로그 수신기 (`receiver-agent.ts` + `collectors/logReceiver.ts`)**: 중앙 데이터 레이크가 없는 환경에서 EDR·MDM·VPN·패치·SCM 솔루션이 `POST /events`로 직접 JSON 이벤트를 전송하면, 원문·PII를 버리고 최근 윈도우(기본 24h) 내 소스별 준수 여부만 인메모리 요약해 gRPC로 보고합니다.
 - 에이전트가 수집하는 것은 설정 메타데이터와 수치이며, 개인정보 원문과 비밀값은 수집하지 않습니다.
 
 ### 4.3 법령 파이프라인
@@ -137,10 +148,10 @@ SI에서 고객 양식에 맞춰 리포트를 새로 만든다면, 이 구조만
 | --- | --- | --- |
 | 고객 양식의 새 리포트 형식 추가 | `reports/`에 `EvaluationRun`(필요하면 `CertificationPackage`)을 입력받는 함수를 추가하고 `routes.ts`의 `/reports/:evalId`에 포맷 분기 추가 | 판정 로직을 리포트 코드에 넣지 말 것. 포맷이 달라도 데이터는 같아야 함. 내려받기 감사 로그 유지 |
 | 심사 제출 자료의 열·시트 조정 | `reports/certification.ts`의 `buildCertificationPackage`(데이터)와 `generateCertificationExcel`(표현) | 증적이 없는 항목을 값으로 채우지 말 것 |
-| 새 점검 항목(규칙) | `engine/rules.ts`에 규칙 추가, 규칙셋 버전(`INITIAL_RULESET_VERSION`) 상향 | `ruleValidation.ts` 검증 통과 필수. 통제코드는 공식 목록으로 확인(미확인이면 `TBD`). 기존 DB에는 새 규칙만 추가됨 |
+| 새 점검 항목(규칙) | `engine/rules.ts`(또는 `extendedControls.ts`)에 규칙 추가, 규칙셋 버전(`INITIAL_RULESET_VERSION`) 상향 | `ruleValidation.ts` 검증 통과 필수. 통제코드는 `docs/ismsp-controls.csv` 공식 목록 기준으로 매핑. 기존 DB에는 새 규칙만 추가됨 |
 | 새 입력 항목(팩트) | `engine/schema.ts`에 정의 추가 | 자동 수집 대상이면 `engine/controls.ts`의 자동 수집 목록과 에이전트 수집기도 함께 수정. "클수록 나쁜" 숫자는 `aggregator.ts`의 `MAX_IS_WORST_KEYS`에 등록 |
-| 새 자동 수집원 | `agents/src/collectors/`에 `Collector` 추가하고 해당 에이전트 정의에 등록 | 판단 불가는 값을 추측하지 말고 `CollectorSkip`. 수집기 이름은 Heartbeat 상태 키 |
-| 제품별 DB·IdP 연동 | 제품 점검 도구가 `factsFile.ts`의 JSON 형식을 출력하도록 맞추는 것이 가장 단순 | 허용 팩트 키와 타입만 통과. 관측 시각이 오래되면 값 미보고 |
+| 새 자동 수집원 | `agents/src/collectors/`에 `Collector` 추가 또는 DataHub YAML(`queries/*.yaml`)에 쿼리 항목 추가 | 판단 불가는 값을 추측하지 말고 `CollectorSkip`. 수집기 이름은 Heartbeat 상태 키 |
+| 회사별 보안 데이터 연동 | 중앙 SIEM/Data Lake가 있으면 `queries/*.yaml` 선언형 쿼리 팩(DataHub), 없으면 `receiver-agent`(Webhook 푸시) 또는 `factsFile.ts`(JSON 파일) 활용 | 허용 팩트 키와 타입만 통과. 관측 시각이 오래되면 값 미보고(`UNKNOWN`) |
 | 임계값(예: 점검 주기 일수) 조정 | 규칙의 평가 조건 값 | 회사 정책·법령 근거와 함께 감사 로그·문서에 남길 것 |
 | 법령 추가 | `laws/LAW-XXX.md`를 같은 형식(프론트매터 + `## 제N조`)으로 추가 | 조문 번호 규칙(`제6조의2` 등)을 지킬 것. 규칙의 `lawReferences`와 연결 |
 | 템플릿 문구 조정 | `templates/<lawId>.draft.json`을 편집해 승인 | 법령 변경 때 변경된 조문만 재생성되므로 수동 편집은 해당 조문이 바뀌면 덮어써질 수 있음 |
@@ -169,8 +180,7 @@ SI에서 고객 양식에 맞춰 리포트를 새로 만든다면, 이 구조만
 
 - 한 서버는 한 회사의 현황만 가집니다. 여러 회사를 한 서버에서 다루는 구조는 구현하지 않았습니다.
 - 규칙 엔진은 설정값과 수치로 확인 가능한 요건만 판정합니다. 정책·교육·절차 요건은 증적 등록과 수동 확인 체크리스트의 몫입니다.
-- 통제코드는 공식 목록 CSV로 검증하기 전까지 확정이 아닙니다.
-- AWS 수집기와 Claude 연동은 가짜 응답·가짜 클라이언트로만 테스트했고 실환경 검증은 아직 없습니다.
+- AWS·PostgreSQL·Okta·Entra ID·Snowflake·Splunk 수집기와 Claude·법령 Open API 연동은 모의(Mock) 응답 중심으로 테스트되었으며 실운영 환경에서의 통합 검증이 필요합니다.
 - 서버 재시작 시 주기 스케줄은 새로 시작하며, 처리 중이던 법령 동기화·분석은 이어서 수행되지 않고 다음 주기에 다시 실행됩니다.
 
 ---
@@ -183,8 +193,8 @@ SI에서 고객 양식에 맞춰 리포트를 새로 만든다면, 이 구조만
 | --- | --- | --- | --- | --- |
 | 로그 관리 | 감사 로그를 SQLite `audit_logs`(시각, 행위자, 행위, 대상, 상세)에 저장하고, **JSON Lines 파일(해시 체인)로도 내보냄(구현됨, 9.1)** | 내보낸 파일은 같은 서버에 있어 서버 관리자가 지울 수 있음(해시 체인은 수정·일부 삭제만 탐지). 외부 보관·검색·알림은 회사 로그 시스템 몫 | 로그 수집기로 **회사의 로그 시스템(SIEM·ELK/OpenSearch·Loki+Grafana 등)에 수집**하도록 연결(내보내기는 구현됨, 수집 연결은 회사 환경에서 설정). 보관은 쓰기 후 변경 불가(WORM/Object Lock) 저장소, 보관 기간은 회사 정책과 법령에 따름. 수동 재정의·승인·토큰 관련 행위는 알림 규칙으로 등록 | 높음 |
 | 데이터 리니지 | 리포트 항목에 관측값과 출처, 에이전트 관측의 수집기·대상·수집 시각·증적 해시, 평가의 규칙셋·법령 기준 버전, 법령 스냅샷 해시가 이미 남음 | 이 정보가 흩어져 있어 "이 리포트의 이 값이 어느 수집·어느 입력에서 왔는가"를 한 번에 따라가는 화면·표준 형식이 없음 | **1단계(경량, 구현됨)**: 리포트 한 건마다 평가 ID, 현황 스냅샷 ID, 규칙셋·법령 기준·템플릿 버전, 입력 해시를 묶은 "출처 요약"을 리포트에 함께 출력. **2단계(필요 시)**: 회사에 데이터 카탈로그가 있으면 OpenLineage 이벤트 형식으로 내보내 Marquez, OpenMetadata, DataHub 등에 연결 | 1단계 중간, 2단계 낮음 |
-| 증적 파일 저장 | 증적 파일을 서버 로컬 `data/evidences`에 저장하고 SHA-256을 기록 | 서버 디스크 손상·삭제에 취약, 보관 기간 정책 적용 수단 없음 | 오브젝트 스토리지(버전 관리·Object Lock)로 이중 보관. 해시를 기준으로 원본 일치 여부를 주기적으로 검증 | 중간 |
-| 로그 변조 탐지 | 없음 | 감사 로그 항목이 사후에 바뀌어도 알 수 없음 | 로그 항목에 이전 항목 해시를 연결(해시 체인)하거나, 외부 로그 시스템 수집분과 주기 대조 | 중간 |
+| 증적 파일 저장 | 증적 파일을 **AES-256-GCM으로 암호화**해 `data/evidences`에 저장하고 다운로드 시 SHA-256 검증(구현됨) | 서버 디스크 손상·삭제에 취약, WORM 보관 정책은 외부 스토리지 몫 | 오브젝트 스토리지(버전 관리·Object Lock)로 이중 보관 및 암호화 키(`EVIDENCE_ENCRYPTION_KEY`) 외부 KMS 관리 | 중간 |
+| 로그 변조 탐지 | **해시 체인 JSONL + `GET /api/v1/audit-logs/verify` 및 대시보드 검증 버튼(구현됨, 9.1)** | 로컬 파일 전체 교체·삭제는 외부 보관소 없이는 차단 불가 | 외부 로그 시스템 수집분과 주기 대조 및 WORM 보관 | 중간 |
 | 비밀 관리 | API 토큰, 에이전트 등록 토큰, Claude 키를 `.env`/환경변수로 받음 | 파일 권한에만 의존, 교체·회수 절차가 수동 | Vault, 클라우드 시크릿 매니저 등에서 환경변수로 주입. 인계 때 일괄 재발급 절차화 | 중간 |
 | 인증 | 정적 API 토큰 + 역할 | 퇴사·전보 시 토큰 회수가 수동, 개인별 식별 약함 | 회사 SSO(OIDC)로 로그인하고 역할을 그룹에서 매핑(구현 필요) | 중간 |
 | 백업·복구 | 없음(수동) | 데이터 디렉터리와 템플릿 파일을 직접 복사해야 함 | `data/`와 `templates/`를 정기 스냅샷하고 복구 훈련. SQLite 연속 복제 도구 사용도 가능 | 높음 |
