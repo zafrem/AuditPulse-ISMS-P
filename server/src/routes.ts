@@ -14,6 +14,7 @@ import { apiKeyPresent, getRuntimeLlmSettings, saveLlmSettings } from './engine/
 import { approveTemplate, checklistToMarkdown, fillTemplates, generateLawTemplate, listTemplates, readTemplate } from './engine/lawTemplate.js';
 import { getLlmUsage } from './engine/llm.js';
 import { verifyAuditExport } from './auditExport.js';
+import { ENVIRONMENTS, recommendInventory, SYSTEM_TYPES, validateInventoryInput } from './engine/inventory.js';
 import { buildProvenance } from './engine/provenance.js';
 import { lawGapReportToMarkdown, runLawGapAnalysis } from './engine/lawGapAnalysis.js';
 import { computeCoverage, loadControlMaster } from './engine/controls.js';
@@ -719,6 +720,46 @@ export function createApiRouter(
     const { enabled, intervalSeconds } = req.body as { enabled?: boolean; intervalSeconds?: number };
     const status = monitor.configure({ enabled, intervalSeconds }, actorName(req));
     res.json(status);
+  });
+
+  // 데이터 인벤토리: 운영 시스템 목록과 연동(수집기) 추천. 인벤토리는 이 서버 안에서만 쓰이며 외부로 전송하지 않는다.
+  router.get('/inventory', authorize(...ALL_ROLES), (req, res) => {
+    res.json({ systems: store.listInventory(), types: SYSTEM_TYPES, environments: ENVIRONMENTS });
+  });
+
+  router.get('/inventory/recommendations', authorize(...ALL_ROLES), (req, res) => {
+    res.json(recommendInventory(store.listInventory(), store.listAgents(), store.getLatestEvaluationRun()));
+  });
+
+  const saveInventory = (req: express.Request, res: express.Response, id?: string) => {
+    const parsed = validateInventoryInput(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ message: parsed.message });
+      return;
+    }
+    try {
+      const saved = store.saveInventorySystem(parsed.value, id);
+      if (!saved) {
+        res.status(404).json({ message: '시스템을 찾을 수 없습니다.' });
+        return;
+      }
+      store.addAuditLog(actorName(req), id ? 'INVENTORY_UPDATED' : 'INVENTORY_ADDED', saved.id, `${saved.name} (${saved.type}, ${saved.environment})`);
+      res.status(id ? 200 : 201).json(saved);
+    } catch {
+      res.status(409).json({ message: '같은 이름의 시스템이 이미 있습니다.' });
+    }
+  };
+  router.post('/inventory', authorize(...WRITE_POSTURE_ROLES), (req, res) => saveInventory(req, res));
+  router.put('/inventory/:id', authorize(...WRITE_POSTURE_ROLES), (req, res) => saveInventory(req, res, String(req.params.id)));
+  router.delete('/inventory/:id', authorize(...WRITE_POSTURE_ROLES), (req, res) => {
+    const id = String(req.params.id);
+    const before = store.listInventory().find((s) => s.id === id);
+    if (!before || !store.deleteInventorySystem(id)) {
+      res.status(404).json({ message: '시스템을 찾을 수 없습니다.' });
+      return;
+    }
+    store.addAuditLog(actorName(req), 'INVENTORY_DELETED', id, before.name);
+    res.json({ deleted: id });
   });
 
   // 16. 감사 로그 조회

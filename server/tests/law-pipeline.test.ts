@@ -640,3 +640,77 @@ test('출처 요약: 입력 해시는 입력이 바뀌면 달라지고, 모든 �
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('데이터 인벤토리: 추천 계산(미연결·수동 증적·누락 유형)과 입력 검증', async () => {
+  const { recommendInventory, validateInventoryInput } = await import('../src/engine/inventory.js');
+  const { runDeterministicEvaluation } = await import('../src/engine/evaluator.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-inv-'));
+  try {
+    const store = new AuditPulseStore(tmp);
+    const a = validateInventoryInput({ name: '회원 DB', type: 'DATABASE', environment: 'PROD', hasPersonalData: true });
+    const b = validateInventoryInput({ name: '사내 위키', type: 'WEB_APP', environment: 'PROD' });
+    assert.ok(a.ok && b.ok);
+    if (!a.ok || !b.ok) return;
+    const db = store.saveInventorySystem(a.value)!;
+    store.saveInventorySystem(b.value);
+    assert.throws(() => store.saveInventorySystem(a.value), '이름 중복은 거부');
+    assert.equal(validateInventoryInput({ name: '', type: 'DATABASE' }).ok, false);
+    assert.equal(validateInventoryInput({ name: 'x', type: 'FOO' }).ok, false);
+
+    const run = runDeterministicEvaluation({
+      posture: store.getCurrentPosture(), rules: store.getAllRules(), trigger: 'MANUAL',
+      rulesetVersion: 'r', lawBaselineVersion: 'l', previousComplianceRate: null,
+    });
+    const report = recommendInventory(store.listInventory(), [], run);
+    const dbRec = report.recommendations.find((r) => r.systemId === db.id)!;
+    assert.equal(dbRec.status, 'NOT_CONNECTED');
+    assert.equal(dbRec.collector?.agentType, 'AGENT_TYPE_DB_INSPECTOR');
+    assert.notEqual(dbRec.priority, 'LOW', '개인정보 운영 DB 미연결은 우선순위가 낮지 않다');
+    assert.equal(report.recommendations.find((r) => r.name === '사내 위키')!.status, 'NO_COLLECTOR');
+    assert.equal(report.summary.systems, 2);
+    // 인벤토리에 없는 유형은 누락 팩트가 있으면 추천된다(AWS 등)
+    assert.ok(report.missingSystemTypes.every((m) => m.type !== 'DATABASE'));
+
+    // 같은 유형 에이전트가 등록되면 연결됨
+    const agent = { agentType: 'AGENT_TYPE_DB_INSPECTOR' } as never;
+    assert.equal(recommendInventory(store.listInventory(), [agent], run).recommendations.find((r) => r.systemId === db.id)!.status, 'CONNECTED');
+
+    assert.ok(store.deleteInventorySystem(db.id));
+    assert.equal(store.listInventory().length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('인증 실패·권한 거부가 감사 로그에 남고(토큰 값 제외) 401은 중복 억제됨, 인벤토리 API 권한', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-authlog-'));
+  const prevTokens = process.env.AUDITPULSE_API_TOKENS;
+  process.env.AUDITPULSE_API_TOKENS = 'admin:SYSTEM_ADMIN:admin-token-0123456789,aud:AUDITOR:auditor-token-0123456789';
+  const { createApp } = await import('../src/index.js');
+  const { app, store, monitor } = createApp(tmp);
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+    const H = (t: string) => ({ Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' });
+    assert.equal((await fetch(`${base}/inventory`, { headers: { Authorization: 'Bearer wrong-token-value-xxxxx' } })).status, 401);
+    assert.equal((await fetch(`${base}/inventory`, { headers: { Authorization: 'Bearer wrong-token-value-xxxxx' } })).status, 401);
+    const body = JSON.stringify({ name: 'AWS 운영', type: 'AWS_ACCOUNT', environment: 'PROD' });
+    assert.equal((await fetch(`${base}/inventory`, { method: 'POST', headers: H('auditor-token-0123456789'), body })).status, 403);
+    const created = await fetch(`${base}/inventory`, { method: 'POST', headers: H('admin-token-0123456789'), body });
+    assert.equal(created.status, 201);
+    assert.equal((await fetch(`${base}/inventory`, { method: 'POST', headers: H('admin-token-0123456789'), body })).status, 409);
+    const rec = await (await fetch(`${base}/inventory/recommendations`, { headers: H('auditor-token-0123456789') })).json() as { recommendations: Array<{ status: string }> };
+    assert.equal(rec.recommendations[0].status, 'NOT_CONNECTED');
+    await new Promise((r) => setTimeout(r, 50));
+    const logs = store.getAuditLogs(50);
+    assert.equal(logs.filter((l) => l.action === 'AUTH_FAILED').length, 1, '같은 출처의 401은 한 번만');
+    assert.ok(logs.some((l) => l.action === 'PERMISSION_DENIED' && l.actor === 'aud'));
+    assert.ok(logs.some((l) => l.action === 'INVENTORY_ADDED'));
+    assert.ok(!JSON.stringify(logs).includes('wrong-token-value'), '토큰 값은 기록하지 않는다');
+  } finally {
+    server.close();
+    monitor.stop?.();
+    if (prevTokens === undefined) delete process.env.AUDITPULSE_API_TOKENS; else process.env.AUDITPULSE_API_TOKENS = prevTokens;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

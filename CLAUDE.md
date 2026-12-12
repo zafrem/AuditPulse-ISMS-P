@@ -31,6 +31,7 @@ npx tsc -p server --noEmit                               # 타입체크 (client,
 - **법령 대조 분석**: `lawGapAnalysis.ts`가 최신 법령 스냅샷의 조문별로 연결 규칙의 엔진 판정·관측 팩트를 Claude에 보내 부합 여부·체크포인트를 받는다(`POST /api/v1/analysis/law-gap`, 설정은 `/settings/llm`). 최종 판정은 항상 결정론적 엔진이고 AI 결과는 참고용이며, 응답은 전송한 팩트 키 범위로 검증한다.
 - **법령 점검 템플릿**: `engine/lawTemplate.ts`. 회사 무관 공통본(`templates/`, 조문 해시 기준 증분 생성, 사람 승인)과 회사별 엔진 채움(`fillTemplates`, LLM 불필요)을 분리한다. 회사 데이터는 `store`(데이터 디렉터리)에만 둔다.
 - **감사 로그·출처**: `auditExport.ts`가 감사 로그를 해시 체인 JSON Lines로 내보내고(`AUDIT_LOG_EXPORT`), `engine/provenance.ts`가 리포트용 출처 요약(평가 입력·결과 해시, 규칙셋·법령·템플릿 버전)을 만든다. 새 리포트를 추가하면 `buildProvenance`를 호출해 출처를 포함한다.
+- **데이터 인벤토리**: `engine/inventory.ts`가 시스템 유형별 수집기 카탈로그(`COLLECTOR_CATALOG`)와 추천 계산을 담당한다. 수집기를 추가·변경하면 카탈로그의 `facts`도 함께 갱신한다(`AUTO_COLLECTABLE_FACTS`와 일치해야 함). 인증 실패·권한 거부는 `index.ts`의 미들웨어가 감사 로그로 남긴다.
 - **통제 커버리지**: `engine/controls.ts`가 `docs/ismsp-controls.csv`(공식 목록, 현재 없음)를 읽어 `GET /api/v1/coverage`를 계산한다.
 
 ## Project rules

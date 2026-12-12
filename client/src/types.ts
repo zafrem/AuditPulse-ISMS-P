@@ -350,3 +350,36 @@ export interface LawGapReport {
   cachedArticles?: number;
   notice: string;
 }
+
+export interface InventorySystem {
+  id: string;
+  name: string;
+  type: string;
+  environment: string;
+  owner: string;
+  hasPersonalData: boolean;
+  note: string;
+}
+
+export interface InventoryRecommendation {
+  systemId: string;
+  name: string;
+  type: string;
+  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  status: 'CONNECTED' | 'PARTIAL' | 'NOT_CONNECTED' | 'NO_COLLECTOR';
+  collector: { label: string; command: string; prerequisite: string; facts: string[] } | null;
+  factsGained: string[];
+  unknownRulesResolved: Array<{ ruleId: string; title: string }>;
+  reasons: string[];
+  nextAction: string;
+}
+
+export interface InventoryRecommendationReport {
+  generatedAt: string;
+  evaluationId: string | null;
+  summary: { systems: number; connected: number; needsAction: number; manualEvidenceSystems: number };
+  recommendations: InventoryRecommendation[];
+  missingSystemTypes: Array<{ type: string; reason: string; unknownRules: number }>;
+  manualFacts: string[];
+  notice: string;
+}

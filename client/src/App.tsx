@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, History, LayoutDashboard, Radio, Scale, ShieldCheck } from 'lucide-react';
+import { ClipboardList, Database, History, LayoutDashboard, Radio, Scale, ShieldCheck } from 'lucide-react';
 import { api } from './api';
 import { Dashboard } from './components/Dashboard';
 import { PostureForm } from './components/PostureForm';
 import { LawRulesPanel } from './components/LawRulesPanel';
 import { AgentsPanel } from './components/AgentsPanel';
 import { AuditLogPanel } from './components/AuditLogPanel';
+import { InventoryPanel } from './components/InventoryPanel';
 import type {
   AgentsOverviewResponse,
   AuditLogEntry,
@@ -19,7 +20,7 @@ import type {
   SchedulerStatus,
 } from './types';
 
-type Tab = 'dashboard' | 'posture' | 'agents' | 'laws' | 'audit';
+type Tab = 'dashboard' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('dashboard');
@@ -87,6 +88,9 @@ export default function App() {
           <button className={`nav-tab ${tab === 'posture' ? 'active' : ''}`} onClick={() => setTab('posture')}>
             <ClipboardList size={16} /> 정형 현황 입력
           </button>
+          <button className={`nav-tab ${tab === 'inventory' ? 'active' : ''}`} onClick={() => setTab('inventory')}>
+            <Database size={16} /> 데이터 인벤토리
+          </button>
           <button className={`nav-tab ${tab === 'agents' ? 'active' : ''}`} onClick={() => setTab('agents')}>
             <Radio size={16} /> 에이전트 (gRPC)
             {agentsData && agentsData.agents.length > 0 && (
@@ -128,6 +132,8 @@ export default function App() {
         )}
 
         {tab === 'posture' && <PostureForm schema={schema} posture={posture} onChanged={loadAll} />}
+
+        {tab === 'inventory' && <InventoryPanel />}
 
         {tab === 'agents' && <AgentsPanel data={agentsData} onRefresh={loadAll} />}
 

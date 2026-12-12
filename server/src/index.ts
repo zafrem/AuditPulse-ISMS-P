@@ -54,6 +54,28 @@ export function createApp(dataDir?: string) {
     });
   });
 
+  // 인증 실패(401)·권한 거부(403)를 감사 로그에 남긴다. 토큰 값은 기록하지 않으며, 같은 출처의 401은 1분에 한 번만 기록한다.
+  const recentAuthFailures = new Map<string, number>();
+  app.use('/api/v1', (req, res, next) => {
+    res.on('finish', () => {
+      if (res.statusCode !== 401 && res.statusCode !== 403) return;
+      try {
+        if (res.statusCode === 401) {
+          const key = `${req.ip}|${req.method} ${req.path}`;
+          const now = Date.now();
+          if (now - (recentAuthFailures.get(key) ?? 0) < 60_000) return;
+          if (recentAuthFailures.size > 1000) recentAuthFailures.clear();
+          recentAuthFailures.set(key, now);
+          store.addAuditLog('UNAUTHENTICATED', 'AUTH_FAILED', `${req.method} ${req.path}`, `출처 ${req.ip ?? 'unknown'}`);
+        } else {
+          store.addAuditLog(req.actor?.name ?? 'UNKNOWN', 'PERMISSION_DENIED', `${req.method} ${req.path}`, `역할 ${req.actor?.role ?? 'UNKNOWN'}`);
+        }
+      } catch {
+        // 감사 기록 실패가 응답에 영향을 주지 않게 한다
+      }
+    });
+    next();
+  });
   app.use('/api/v1', authenticate(authConfig), createApiRouter(store, monitor, agentManager));
 
   // 빌드된 React 대시보드 정적 서빙 (프로덕션/단독 실행 지원)

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,6 +22,7 @@ import type {
 import type { LawSnapshot } from './engine/lawParser.js';
 import type { LawChangeSet } from './engine/lawDiff.js';
 import type { LawGapReport } from './engine/lawGapAnalysis.js';
+import type { InventorySystem } from './engine/inventory.js';
 
 export class AuditPulseStore {
   private db: DatabaseSync;
@@ -140,6 +142,18 @@ export class AuditPulseStore {
         id TEXT PRIMARY KEY,
         created_at TEXT NOT NULL,
         payload_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS inventory_systems (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        type TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        owner TEXT NOT NULL DEFAULT '',
+        has_personal_data INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS agent_commands (
@@ -414,6 +428,42 @@ export class AuditPulseStore {
       .prepare('INSERT INTO audit_logs (timestamp, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
       .run(timestamp, actor, action, target, detail);
     this.auditExporter.write({ id: Number(result.lastInsertRowid), timestamp, actor, action, target, detail });
+  }
+
+  listInventory(): InventorySystem[] {
+    const rows = this.db.prepare('SELECT * FROM inventory_systems ORDER BY name').all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      type: r.type as InventorySystem['type'],
+      environment: r.environment as InventorySystem['environment'],
+      owner: String(r.owner),
+      hasPersonalData: Number(r.has_personal_data) === 1,
+      note: String(r.note),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  /** id가 있으면 수정, 없으면 추가. 이름 중복이면 예외. */
+  saveInventorySystem(input: Omit<InventorySystem, 'id' | 'createdAt' | 'updatedAt'>, id?: string): InventorySystem | null {
+    const now = new Date().toISOString();
+    if (id) {
+      const res = this.db
+        .prepare('UPDATE inventory_systems SET name=?, type=?, environment=?, owner=?, has_personal_data=?, note=?, updated_at=? WHERE id=?')
+        .run(input.name, input.type, input.environment, input.owner, input.hasPersonalData ? 1 : 0, input.note, now, id);
+      if (res.changes === 0) return null;
+      return this.listInventory().find((s) => s.id === id) ?? null;
+    }
+    const newId = `SYS-${crypto.randomUUID().slice(0, 8)}`;
+    this.db
+      .prepare('INSERT INTO inventory_systems (id, name, type, environment, owner, has_personal_data, note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(newId, input.name, input.type, input.environment, input.owner, input.hasPersonalData ? 1 : 0, input.note, now, now);
+    return this.listInventory().find((s) => s.id === newId) ?? null;
+  }
+
+  deleteInventorySystem(id: string): boolean {
+    return this.db.prepare('DELETE FROM inventory_systems WHERE id = ?').run(id).changes > 0;
   }
 
   getLastAuditLogId(): number {

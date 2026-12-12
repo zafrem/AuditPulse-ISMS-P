@@ -7,6 +7,8 @@ import type {
   FactConflict,
   FactFieldDefinition,
   LawBaseline,
+  InventoryRecommendationReport,
+  InventorySystem,
   LawGapReport,
   LlmSettings,
   LawChangeSet,
@@ -231,6 +233,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  getInventory: () => request<{ systems: InventorySystem[]; types: string[]; environments: string[] }>('/api/v1/inventory'),
+  getInventoryRecommendations: () => request<InventoryRecommendationReport>('/api/v1/inventory/recommendations'),
+  saveInventory: (payload: Omit<InventorySystem, 'id'>, id?: string) =>
+    request<InventorySystem>(id ? `/api/v1/inventory/${id}` : '/api/v1/inventory', {
+      method: id ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteInventory: (id: string) => request<{ deleted: string }>(`/api/v1/inventory/${id}`, { method: 'DELETE' }),
   getAuditLogs: () => request<{ logs: AuditLogEntry[] }>('/api/v1/audit-logs'),
   getAgents: () => request<AgentsOverviewResponse>('/api/v1/agents'),
   triggerAgentCollectNow: (agentId: string) =>
