@@ -1,8 +1,8 @@
 {
-  "name": "auditpulse-isms-p",
-  "version": "0.1.0",
+  "name": "auditpulse",
+  "version": "0.2.0",
   "private": true,
-  "description": "ISMS-P 법령 수집 및 정형 현황 기반 자동 진단·리포팅 시스템",
+  "description": "AuditPulse — 멀티 프레임워크(ISMS-P · ISO 27001 · SOC 2) 상시 컴플라이언스 자동 점검·리포팅 플랫폼",
   "workspaces": [
     "server",
     "client",

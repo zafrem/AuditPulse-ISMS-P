@@ -1,0 +1,19 @@
+{
+  "id": "csap",
+  "name": "CSAP (클라우드서비스 보안인증)",
+  "shortName": "CSAP",
+  "version": "2024-starter",
+  "jurisdiction": "KR",
+  "category": "certification",
+  "description": "공공기관 민간 클라우드(IaaS·SaaS·DaaS) 납품을 위한 CSAP 관리·기술·공공 추가요건 Crosswalk 스타터 팩",
+  "controlsFile": "controls.csv",
+  "crosswalkFile": "crosswalk.json",
+  "docs": {
+    "guide": "docs/GUIDE.md"
+  },
+  "domains": [
+    "1. 관리적 보호조치",
+    "2. 기술적 보호조치",
+    "3. 공공기관 추가 보호조치"
+  ]
+}

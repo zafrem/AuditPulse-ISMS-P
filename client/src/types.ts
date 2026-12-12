@@ -448,3 +448,88 @@ export interface NotificationDeliveryRecord {
   errorMessage: string | null;
   sentAt: string;
 }
+
+export interface FrameworkPackOverview {
+  id: string;
+  name: string;
+  shortName: string;
+  version: string;
+  jurisdiction: string;
+  category: 'certification' | 'regulation' | 'internal';
+  isDefault: boolean;
+  description: string;
+  totalControls: number;
+  domains: string[];
+  summary: {
+    totalControls: number;
+    mappedControls: number;
+    applicableControls: number;
+    passCount: number;
+    warnCount: number;
+    partialCount: number;
+    failCount: number;
+    unknownCount: number;
+    naCount: number;
+    unmappedCount: number;
+    complianceRate: number;
+  } | null;
+}
+
+export type PolicyStrictness = 'STRICTER' | 'ALIGNED' | 'WEAKER' | 'CUSTOM';
+
+export interface PolicyCondition {
+  fact: string;
+  op: '==' | '!=' | '>=' | '<=' | '>' | '<' | 'in' | 'contains_all';
+  value: boolean | string | number | string[];
+}
+
+export interface EvaluatedPolicyClause {
+  clauseId: string;
+  title: string;
+  text: string;
+  mappedBy: 'CLAUDE_LLM' | 'HEURISTIC' | 'MANUAL' | 'UNMAPPED';
+  condition: PolicyCondition | null;
+  matchedRuleIds: string[];
+  strictness: PolicyStrictness;
+  rationale: string;
+  status: EvaluationRun['results'][number]['status'] | 'UNMAPPED';
+  observedValue: unknown;
+  observedSource: string | null;
+  evaluationReason: string;
+  relatedControls: Array<{ frameworkId: string; shortName: string; code: string; name: string }>;
+}
+
+export interface PolicyMappingAnalysis {
+  policyName: string;
+  policyText: string;
+  analyzedAt: string;
+  interpreterMode: 'CLAUDE_LLM' | 'HEURISTIC' | 'HYBRID';
+  clauses: EvaluatedPolicyClause[];
+  summary: {
+    totalClauses: number;
+    mappedClauses: number;
+    passCount: number;
+    failCount: number;
+    unknownCount: number;
+    unmappedCount: number;
+    complianceRate: number;
+    stricterCount: number;
+    alignedCount: number;
+    weakerCount: number;
+  };
+  frameworkComparison: Array<{
+    frameworkId: string;
+    shortName: string;
+    name: string;
+    totalControls: number;
+    coveredByPolicy: number;
+    coveragePercent: number;
+  }>;
+  missingRecommendations: Array<{
+    ruleId: string;
+    ismspControlCode: string;
+    title: string;
+    severity: string;
+    suggestion: string;
+  }>;
+}

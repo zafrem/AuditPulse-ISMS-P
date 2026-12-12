@@ -2,8 +2,8 @@
 
 이 문서는 특정 시스템과 무관하게 **ISMS-P 3개 영역 · 21개 세부 카테고리(101개 공식 기준)** 각각에 대해 실무자가 알아야 할 **핵심 개념, 법령·기술 기준, 대표 증적, 심사 주의사항**을 정리한 참고서입니다.
 
-- 전체 제도·절차·주의사항 개요: [docs/ISMSP-GUIDE.md](ISMSP-GUIDE.md)
-- 공식 101개 기준 마스터 목록: [docs/ismsp-controls.csv](ismsp-controls.csv)
+- 전체 제도·절차·주의사항 개요: [GUIDE.md](GUIDE.md)
+- 공식 101개 기준 마스터 목록: [controls.csv](../controls.csv)
 
 ---
 

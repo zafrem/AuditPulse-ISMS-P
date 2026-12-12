@@ -1,4 +1,4 @@
-# AuditPulse-ISMS-P 내부 아키텍처 (리포트 중심)
+# AuditPulse 내부 아키텍처 (멀티 프레임워크 · 리포트 중심)
 
 이 플랫폼의 주 목적은 **리포트를 만들어 내는 것**입니다. 수집, 판정, 법령 처리는 모두 "근거가 분명한 리포트"를 만들기 위한 단계입니다. 이 문서는 SI 프로젝트에서 설치하고 고객 환경에 맞게 고치는 사람을 위해, 데이터가 리포트가 되는 길과 각 구성요소의 책임, 고치는 위치를 설명합니다. 도입 절차와 운영 모델은 `CASE-STUDY.md`, 환경변수와 API 요약은 `README.md`를 참고하세요.
 
@@ -37,7 +37,8 @@
 | 법령 점검 체크리스트 | `GET /api/v1/checklist?format=` | md, json | `engine/lawTemplate.ts` (`fillTemplates`) | 승인된 템플릿 + 최신 `EvaluationRun` | 없음(템플릿 생성 때만) | 관리자·컴플라이언스·감사 |
 | 법령·현황 대조 분석 | `POST /api/v1/analysis/law-gap`, `GET /analysis/reports/:id?format=` | md, json | `engine/lawGapAnalysis.ts` | 법령 스냅샷 + 관련 규칙 판정·관측 팩트(익명) | **사용** | 관리자·컴플라이언스 |
 | 법령 변경 영향도 | `GET /api/v1/laws/changes` | json (화면 표시) | `engine/lawDiff.ts` | 조문 스냅샷 Diff + 규칙의 법령 참조 | 없음 | 전체 역할 |
-| 통제 커버리지 | `GET /api/v1/coverage` | json | `engine/controls.ts` | 활성 규칙 + `docs/ismsp-controls.csv` | 없음 | 전체 역할 |
+| 통제 커버리지 | `GET /api/v1/coverage` | json | `engine/controls.ts` | 활성 규칙 + `frameworks/isms-p/controls.csv` | 없음 | 전체 역할 |
+| 멀티 프레임워크 현황·리포트 | `GET /api/v1/frameworks`, `/:id/evaluate`, `/:id/report?format=` | md, json | `engine/frameworks.ts` | 최신 `EvaluationRun` + `frameworks/*/framework.json, controls.csv, crosswalk.json` | 없음 | 전체 역할 |
 
 리포트 대부분은 **LLM 없이** 같은 입력에서 같은 결과를 내는 결정론적 변환입니다. 그래서 인계 후 키가 없어도 리포트를 만들 수 있고, 같은 평가에서 다시 만들면 같은 내용이 나옵니다.
 
@@ -49,7 +50,7 @@
 2. **관리체계 명세서**: 활성 규칙(통제코드, 자동화 수준, 사용 팩트, 근거 법령), 적용 법령 버전, 망 구간.
 3. **기준별 이행 증적**: 기준 한 행에 자동 판정, 근거, 증적(값·출처·수집 시각·대상 호스트·SHA-256), 첨부 문서, 미비 사항, 수동 제출 칸.
 
-기준 목록은 `docs/ismsp-controls.csv`가 있어야 101개 전체가 되고, 없으면 규칙에 연결된 검증 가능한 코드만 나옵니다. 증적이 없는 기준은 값을 만들지 않고 "수동 증적 필요"로 표시합니다.
+기준 목록은 `frameworks/isms-p/controls.csv`가 있어야 101개 전체가 되고, 없으면 규칙에 연결된 검증 가능한 코드만 나옵니다. 증적이 없는 기준은 값을 만들지 않고 "수동 증적 필요"로 표시합니다.
 
 ### 2.3 법령 점검 체크리스트가 만들어지는 길
 `templates/<lawId>.approved.json`(회사 공통, 사람이 승인) → 체크포인트의 `ruleIds`로 `EvaluationRun`에서 규칙 판정을 찾음 → 연결된 규칙 중 가장 나쁜 상태를 체크포인트 상태로 사용(미충족·만료 임박·판정 불가·충족) → 규칙이 없으면 "수동 확인"과 증적 안내. 이 과정에 LLM이 없습니다.
@@ -92,7 +93,8 @@
 | `engine/lawTemplate.ts` | 법령 점검 템플릿 생성·승인과 회사별 채움 |
 | `engine/lawGapAnalysis.ts`, `llm.ts` | Claude 호출, 설정, 사용량 기록, 분석 결과 캐시 |
 | `engine/ruleValidation.ts` | 규칙 스키마 검증(규칙 수동 편집·AI 초안 반영 전) |
-| `engine/controls.ts` | 통제 마스터 CSV(`docs/ismsp-controls.csv`) 로드, 커버리지 계산 |
+| `engine/controls.ts`, `engine/frameworks.ts` | 통제 마스터 CSV(`frameworks/*/controls.csv`) 로드, 커버리지 계산, 멀티 프레임워크 Crosswalk 투영·리포트 |
+| `engine/policyMapper.ts` | 사내 보안정책 텍스트를 Claude LLM·휴리스틱으로 정형 팩트에 매핑(화이트리스트 검증), 결정론적 대조, 보강 추천 및 `internal-policy` 팩 발행 |
 | `reports/*` | 리포트 생성기 |
 
 ### 4.2 에이전트 (`agents/src`)
@@ -148,7 +150,8 @@ SI에서 고객 양식에 맞춰 리포트를 새로 만든다면, 이 구조만
 | --- | --- | --- |
 | 고객 양식의 새 리포트 형식 추가 | `reports/`에 `EvaluationRun`(필요하면 `CertificationPackage`)을 입력받는 함수를 추가하고 `routes.ts`의 `/reports/:evalId`에 포맷 분기 추가 | 판정 로직을 리포트 코드에 넣지 말 것. 포맷이 달라도 데이터는 같아야 함. 내려받기 감사 로그 유지 |
 | 심사 제출 자료의 열·시트 조정 | `reports/certification.ts`의 `buildCertificationPackage`(데이터)와 `generateCertificationExcel`(표현) | 증적이 없는 항목을 값으로 채우지 말 것 |
-| 새 점검 항목(규칙) | `engine/rules.ts`(또는 `extendedControls.ts`)에 규칙 추가, 규칙셋 버전(`INITIAL_RULESET_VERSION`) 상향 | `ruleValidation.ts` 검증 통과 필수. 통제코드는 `docs/ismsp-controls.csv` 공식 목록 기준으로 매핑. 기존 DB에는 새 규칙만 추가됨 |
+| 새 점검 항목(규칙) | `engine/rules.ts`(또는 `extendedControls.ts`)에 규칙 추가, 규칙셋 버전(`INITIAL_RULESET_VERSION`) 상향 | `ruleValidation.ts` 검증 통과 필수. 통제코드는 `frameworks/isms-p/controls.csv` 공식 목록 기준으로 매핑. 기존 DB에는 새 규칙만 추가됨 |
+| 새 인증·규제 프레임워크 추가 | `frameworks/<id>/`에 `framework.json`, `controls.csv`, `crosswalk.json` 추가 | 코드 수정 없이 `GET /api/v1/frameworks` 및 대시보드에 자동 노출 ([frameworks/README.md](../frameworks/README.md)) |
 | 새 입력 항목(팩트) | `engine/schema.ts`에 정의 추가 | 자동 수집 대상이면 `engine/controls.ts`의 자동 수집 목록과 에이전트 수집기도 함께 수정. "클수록 나쁜" 숫자는 `aggregator.ts`의 `MAX_IS_WORST_KEYS`에 등록 |
 | 새 자동 수집원 | `agents/src/collectors/`에 `Collector` 추가 또는 DataHub YAML(`queries/*.yaml`)에 쿼리 항목 추가 | 판단 불가는 값을 추측하지 말고 `CollectorSkip`. 수집기 이름은 Heartbeat 상태 키 |
 | 회사별 보안 데이터 연동 | 중앙 SIEM/Data Lake가 있으면 `queries/*.yaml` 선언형 쿼리 팩(DataHub), 없으면 `receiver-agent`(Webhook 푸시) 또는 `factsFile.ts`(JSON 파일) 활용 | 허용 팩트 키와 타입만 통과. 관측 시각이 오래되면 값 미보고(`UNKNOWN`) |

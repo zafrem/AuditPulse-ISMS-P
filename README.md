@@ -1,20 +1,41 @@
-# AuditPulse-ISMS-P
+# AuditPulse
 
-ISMS-P 인증 관련 법령을 수집하고, **자유 서술을 배제한 정형 입력 스키마(웹 폼 · 설정 파일 · 분산 에이전트 · DataHub · Webhook)**를 결정론적 규칙 엔진으로 상시 자동 분석하여 멀티포맷 리포트(웹 대시보드, PDF, Excel, CSV, JSON, Markdown, 심사 제출 패키지)를 생성하는 시스템입니다.
+**멀티 프레임워크 상시 컴플라이언스 자동 점검·리포팅 플랫폼**입니다.
+국내 **ISMS-P(101개 공식 기준)**를 메인 프레임워크로 기본 탑재하되, 특정 인증에 종속되지 않고 **한 번 수집한 공통 팩트**를 **ISMS-P · ISO/IEC 27001 · SOC 2 · 사내 보안정책** 등 여러 기준에 동시 매핑해 진단·심사·상시 운영 리포트를 생성합니다.
+
+> **처음 방문하셨나요?** 개발자와 인증 담당자가 매주 함께 보는 입문서 **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**와 **[주요 보안 인증 비교 가이드](docs/FRAMEWORKS-OVERVIEW.md)**부터 읽어보세요.
 
 ## 문서 안내
 
+### 처음 시작하는 분 · 주간 운영 (학습 & 가이드)
+
 | 문서 | 대상 / 목적 |
 | --- | --- |
-| [README.md](README.md) | 제품 개요, 빠른 시작, 에이전트 선택 가이드, 주요 환경변수 |
-| [docs/ISMSP-GUIDE.md](docs/ISMSP-GUIDE.md) | **ISMS-P 기초 가이드** — 제도 개요, 의무 대상, 101개 기준 구조, 준비~갱신 절차, 심사 주의사항 |
-| [docs/ISMSP-CATEGORIES.md](docs/ISMSP-CATEGORIES.md) | **ISMS-P 21개 카테고리별 기본 지식** — 영역·카테고리별 핵심 개념, 법령 기준, 대표 증적, 주의사항 |
+| [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | **개발자 · 인증 담당자 입문 가이드** — 원리, 역할별 1주차 학습 로드맵, 주간 점검 루틴, 용어 사전 |
+| [docs/FRAMEWORKS-OVERVIEW.md](docs/FRAMEWORKS-OVERVIEW.md) | **주요 보안 인증 한눈에 비교** — ISMS-P · ISO 27001 · SOC 2 · CSAP · 사내 정책 차이 및 우선순위 |
+| [frameworks/README.md](frameworks/README.md) | **프레임워크 팩 가이드** — `frameworks/*/` 구조 및 새 인증·사내 내규 팩 추가 방법 |
+
+### 인증별 기본 지식 & 프레임워크 팩 (`frameworks/`)
+
+| 프레임워크 | 팩 위치 | 기초 지식 가이드 | 통제 기준 · 매핑 |
+| --- | --- | --- | --- |
+| **ISMS-P** *(메인 · 기본 내장)* | [frameworks/isms-p/](frameworks/isms-p/) | [ISMS-P 기초 가이드](frameworks/isms-p/docs/GUIDE.md) · [21개 카테고리별 기본 지식](frameworks/isms-p/docs/CATEGORIES.md) | [공식 101개 기준](frameworks/isms-p/controls.csv) (100% 매핑) |
+| **ISO/IEC 27001:2022** | [frameworks/iso27001/](frameworks/iso27001/) | [ISO 27001 기초 가이드](frameworks/iso27001/docs/GUIDE.md) | [Annex A 핵심 25개](frameworks/iso27001/controls.csv) · [Crosswalk](frameworks/iso27001/crosswalk.json) |
+| **SOC 2 Type II** | [frameworks/soc2/](frameworks/soc2/) | [SOC 2 기초 가이드](frameworks/soc2/docs/GUIDE.md) | [TSC 핵심 18개](frameworks/soc2/controls.csv) · [Crosswalk](frameworks/soc2/crosswalk.json) |
+| **CSAP** *(공공 클라우드)* | [frameworks/csap/](frameworks/csap/) | [CSAP 기초 가이드](frameworks/csap/docs/GUIDE.md) | [관리·기술·공공 18개](frameworks/csap/controls.csv) · [Crosswalk](frameworks/csap/crosswalk.json) |
+| **금융권 전자금융감독규정** | [frameworks/efsr/](frameworks/efsr/) | [전자금융규정 기초 가이드](frameworks/efsr/docs/GUIDE.md) | [핵심 의무 20개](frameworks/efsr/controls.csv) · [Crosswalk](frameworks/efsr/crosswalk.json) |
+| **PCI-DSS v4.0** *(카드 결제)* | [frameworks/pci-dss/](frameworks/pci-dss/) | [PCI-DSS 기초 가이드](frameworks/pci-dss/docs/GUIDE.md) | [12대 요구사항](frameworks/pci-dss/controls.csv) · [Crosswalk](frameworks/pci-dss/crosswalk.json) |
+
+### 플랫폼 설계 · 연동 · 운영 문서
+
+| 문서 | 대상 / 목적 |
+| --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 내부 데이터 흐름, 리포트 카탈로그, 모듈 구성, SI 커스터마이징 가이드 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | SRS 대비 구현 현황(Traceability Matrix), 101개 통제 커버리지, 추가 구현 백로그 |
-| [docs/SRS.md](docs/SRS.md) | ISO/IEC/IEEE 29148 기반 소프트웨어 요구사항 명세서 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | SRS 대비 구현 현황(Traceability Matrix), 통제 커버리지, 추가 구현 백로그 |
+| [docs/SRS.md](docs/SRS.md) | 소프트웨어 요구사항 명세서 (초기 v0.2 설계 기준선) |
 | [docs/CASE-STUDY.md](docs/CASE-STUDY.md) | 설계 원칙, 컨설팅·도입·인계 절차, 운영 체크리스트 |
 | [queries/README.md](queries/README.md) | Snowflake · Splunk · 범용 HTTP JSON 선언형 YAML 쿼리 팩 작성 가이드 |
-| [laws/README.md](laws/README.md) | 로컬 수집 법령·고시 저장소(`laws/*.md`) 안내 |
+| [laws/README.md](laws/README.md) | 로컬 수집 국내 법령·고시 저장소(`laws/*.md`) 안내 |
 | [.env.example](.env.example) | 서버·에이전트·DataHub·알림·암호화 전체 환경변수 템플릿 |
 
 ---
@@ -22,7 +43,8 @@ ISMS-P 인증 관련 법령을 수집하고, **자유 서술을 배제한 정형
 ## 주요 기능
 
 - **결정론적 상시 자동 분석**: 3값 논리(`PASS / WARN / PARTIAL / FAIL / N/A / UNKNOWN`) 규칙 엔진, 현황 변경 즉시 재평가 + 설정 주기 자동 평가, 출처 우선순위(자동값 > 수동값) 및 신선도 검증
-- **ISMS-P 101개 공식 기준 100% 매핑**: [docs/ismsp-controls.csv](docs/ismsp-controls.csv) 101개 전체 기준과 105개 내장 규칙(자동 수집 23 + 정형·증적 82, 미검증 0건) 연결, 미충족·만료 임박 항목의 **개선 과제(Action Item)** 자동 생성·해소 추적
+- **플러그인형 멀티 프레임워크 (Collect Once, Comply Many)**: [frameworks/isms-p/controls.csv](frameworks/isms-p/controls.csv) ISMS-P 101개 공식 기준(105개 규칙, 100% 매핑)을 메인으로 기본 내장하고, **ISO/IEC 27001:2022 · SOC 2 Type II · CSAP · 금융권 전자금융감독규정 · PCI-DSS v4.0** 5종 Crosswalk 팩(`GET /api/v1/frameworks`)으로 동일 수집 데이터에서 6대 인증·규제 준수율과 리포트를 동시 산출. `frameworks/<id>/` 폴더만 추가하면 사내 내규·기타 규제 확장 가능
+- **사내 보안정책 매핑 · 비교분석 (AI + 결정론적 대조)**: 사내 보안지침 텍스트/Markdown을 붙여넣으면 Claude LLM(또는 로컬 휴리스틱 폴백)이 정형 팩트·임계치로 매핑해 현재 환경과 결정론적으로 대조하고, 외부 인증 대비 누락된 고위험 통제 보강 추천 및 `frameworks/internal-policy/` 팩 원클릭 등록 지원
 - **3단계 유연한 자동 수집 아키텍처**: [proto/auditpulse_agent.proto](proto/auditpulse_agent.proto) 기반 gRPC Agent Manager(`50051`) + 보수적 집계(Worst-Case Aggregation)
   1. **직접 수집 에이전트**: Cloud(AWS), Host(Linux), DB·IdP(PostgreSQL·Okta·Entra ID·팩트 파일)
   2. **DataHub 통합 수집기**: Splunk · Snowflake · 범용 HTTP JSON에서 선언형 YAML 쿼리 팩으로 집계 결과만 수집
@@ -102,7 +124,7 @@ npm test
 - **법령·현황 대조 분석 (Claude API, 선택)**: `ANTHROPIC_API_KEY`는 `.env`로만 받으며 UI/API에 노출되지 않습니다. `GET/PUT /api/v1/settings/llm`에서 `allowCompanyData`를 켠 경우에만 익명 설정값·판정 결과를 전송하며(회사명·증적·PII 제외), 최종 판정은 항상 규칙 엔진입니다.
 - **감사 로그 해시체인 & 출처 요약**: 감사 로그는 SQLite와 `<data>/logs/audit.jsonl`(`AUDIT_LOG_EXPORT=file`)에 해시체인으로 기록되며 `GET /api/v1/audit-logs/verify`(UI 검증 버튼 포함)로 위변조를 탐지합니다. 401/403 인증·권한 실패도 감사 로그에 기록됩니다.
 - **데이터 인벤토리 & 연동 추천**: 운영 시스템을 등록하면 `GET /api/v1/inventory/recommendations`가 `UNKNOWN` 규칙 해소를 위한 수집기 연동 우선순위와 실행 명령을 추천합니다.
-- **통제항목 커버리지 & 개선 과제**: `GET /api/v1/coverage`가 `docs/ismsp-controls.csv` 101개 기준 대비 규칙 연결률을 보고하며, `action_items`(`/api/v1/actions`)가 미충족·만료 임박 항목의 담당자·기한·해소를 자동 추적합니다.
+- **통제항목 커버리지 & 개선 과제**: `GET /api/v1/coverage`가 `frameworks/isms-p/controls.csv` 101개 기준 대비 규칙 연결률을 보고하며, `GET /api/v1/frameworks`로 모든 내장 프레임워크 준수 현황을 조회합니다. `action_items`(`/api/v1/actions`)가 미충족·만료 임박 항목의 담당자·기한·해소를 자동 추적합니다.
 
 ---
 

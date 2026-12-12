@@ -1,0 +1,20 @@
+{
+  "id": "soc2",
+  "name": "SOC 2 Type II (AICPA Trust Services Criteria)",
+  "shortName": "SOC 2",
+  "version": "2017-2022-starter",
+  "jurisdiction": "US/GLOBAL",
+  "category": "certification",
+  "description": "글로벌 B2B SaaS 신뢰성 보증을 위한 SOC 2 Trust Services Criteria Crosswalk 스타터 팩",
+  "controlsFile": "controls.csv",
+  "crosswalkFile": "crosswalk.json",
+  "docs": {
+    "guide": "docs/GUIDE.md"
+  },
+  "domains": [
+    "Security (Common Criteria)",
+    "Availability (A1)",
+    "Confidentiality (C1)",
+    "Privacy (P1-P8)"
+  ]
+}

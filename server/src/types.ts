@@ -111,10 +111,9 @@ export interface ConditionGroup {
 
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
 
-export type IsmspDomain =
-  | '1. 관리체계 수립 및 운영'
-  | '2. 보호대책 요구사항'
-  | '3. 개인정보 처리단계별 요구사항';
+export type ControlDomain = string;
+/** @deprecated 멀티 프레임워크 확장을 위해 ControlDomain 사용 권장 (하위호환 별칭 유지) */
+export type IsmspDomain = ControlDomain;
 
 export interface LawReference {
   lawId: string;
@@ -135,7 +134,8 @@ export interface EvaluationRule {
   ruleId: string;
   version: string;
   status: 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
-  domain: IsmspDomain;
+  frameworkId?: string;
+  domain: ControlDomain;
   ismspControlCode: string;
   ismspControlName: string;
   title: string;

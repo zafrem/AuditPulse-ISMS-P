@@ -1,0 +1,20 @@
+{
+  "id": "iso27001",
+  "name": "ISO/IEC 27001:2022 (국제 정보보호 관리체계)",
+  "shortName": "ISO 27001",
+  "version": "2022-starter",
+  "jurisdiction": "GLOBAL",
+  "category": "certification",
+  "description": "ISO/IEC 27001:2022 Annex A 4대 테마 핵심 통제항목 Crosswalk 매핑 스타터 팩",
+  "controlsFile": "controls.csv",
+  "crosswalkFile": "crosswalk.json",
+  "docs": {
+    "guide": "docs/GUIDE.md"
+  },
+  "domains": [
+    "A.5 조직적 통제",
+    "A.6 인적 통제",
+    "A.7 물리적 통제",
+    "A.8 기술적 통제"
+  ]
+}

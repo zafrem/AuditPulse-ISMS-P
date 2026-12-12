@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_ROOT } from '../paths.js';
+import { FRAMEWORKS_DIR, REPO_ROOT } from '../paths.js';
 import type { EvaluationRule } from '../types.js';
 import { validateRule } from './ruleValidation.js';
 
@@ -37,7 +37,8 @@ export interface ControlMaster {
   domain: string;
 }
 
-export const CONTROL_MASTER_PATH = path.join(REPO_ROOT, 'docs', 'ismsp-controls.csv');
+export const CONTROL_MASTER_PATH = path.join(FRAMEWORKS_DIR, 'isms-p', 'controls.csv');
+const LEGACY_CONTROL_MASTER_PATH = path.join(REPO_ROOT, 'docs', 'ismsp-controls.csv');
 
 function splitCsvLine(line: string): string[] {
   const out: string[] = [];
@@ -58,12 +59,17 @@ function splitCsvLine(line: string): string[] {
 }
 
 /** 공식 통제항목 목록 CSV(code,name,domain)를 읽는다. 파일이 없으면 null (코드 검증 불가 상태). */
-export function loadControlMaster(file = CONTROL_MASTER_PATH): ControlMaster[] | null {
-  if (!fs.existsSync(file)) return null;
-  const lines = fs.readFileSync(file, 'utf-8').replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
+export function loadControlMaster(file?: string): ControlMaster[] | null {
+  const target = file
+    ? file
+    : fs.existsSync(CONTROL_MASTER_PATH)
+      ? CONTROL_MASTER_PATH
+      : LEGACY_CONTROL_MASTER_PATH;
+  if (!fs.existsSync(target)) return null;
+  const lines = fs.readFileSync(target, 'utf-8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
   const rows = lines.slice(1).map(splitCsvLine);
   return rows
-    .filter((r) => /^\d+(\.\d+){1,2}$/.test(r[0] ?? ''))
+    .filter((r) => /^[A-Za-z0-9]+([.\-][A-Za-z0-9]+)+$/.test(r[0] ?? '') && /\d/.test(r[0] ?? ''))
     .map((r) => ({ code: r[0], name: r[1] ?? '', domain: r[2] ?? '' }));
 }
 

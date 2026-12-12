@@ -18,6 +18,20 @@ import { ENVIRONMENTS, recommendInventory, SYSTEM_TYPES, validateInventoryInput 
 import { buildProvenance } from './engine/provenance.js';
 import { lawGapReportToMarkdown, runLawGapAnalysis } from './engine/lawGapAnalysis.js';
 import { computeCoverage, loadControlMaster } from './engine/controls.js';
+import {
+  evaluateFrameworkFromRun,
+  generateFrameworkMarkdownReport,
+  getFrameworkPack,
+  listFrameworkPacks,
+} from './engine/frameworks.js';
+import {
+  evaluateMappedPolicy,
+  mapInternalPolicyClauses,
+  publishInternalPolicyFrameworkPack,
+  SAMPLE_INTERNAL_POLICY_NAME,
+  SAMPLE_INTERNAL_POLICY_TEXT,
+  type MappedPolicyClause,
+} from './engine/policyMapper.js';
 import { buildCertificationPackage, generateCertificationExcel, generateCertificationMarkdown } from './reports/certification.js';
 import { OVERRIDE_REASON_CODES, mergeFacts } from './engine/merge.js';
 import type { EvaluationRule, OverrideReasonCode } from './types.js';
@@ -401,6 +415,217 @@ export function createApiRouter(
     } else {
       res.status(400).json({ message: '지원 포맷: xlsx, md, json' });
     }
+  });
+
+  // 8-2. 멀티 프레임워크 팩 목록 · 실시간 Crosswalk 평가 · 프레임워크별 리포트 (ISMS-P / ISO 27001 / SOC 2 등)
+  router.get('/frameworks', authorize(...ALL_ROLES), (_req, res) => {
+    const packs = listFrameworkPacks();
+    const latest = store.getLatestEvaluationRun();
+    const frameworks = packs.map((pack) => {
+      const projection = latest ? evaluateFrameworkFromRun(pack, latest) : null;
+      return {
+        id: pack.manifest.id,
+        name: pack.manifest.name,
+        shortName: pack.manifest.shortName,
+        version: pack.manifest.version,
+        jurisdiction: pack.manifest.jurisdiction,
+        category: pack.manifest.category,
+        isDefault: Boolean(pack.manifest.isDefault),
+        description: pack.manifest.description,
+        totalControls: pack.controls.length,
+        domains: pack.manifest.domains,
+        summary: projection?.summary ?? null,
+      };
+    });
+    res.json({ frameworks });
+  });
+
+  router.get('/frameworks/:id/evaluate', authorize(...ALL_ROLES), (req, res) => {
+    const pack = getFrameworkPack(String(req.params.id));
+    if (!pack) {
+      res.status(404).json({ message: `프레임워크 팩을 찾을 수 없습니다: ${req.params.id}` });
+      return;
+    }
+    const latest = store.getLatestEvaluationRun();
+    if (!latest) {
+      res.status(404).json({ message: '평가 결과가 없습니다.' });
+      return;
+    }
+    res.json(evaluateFrameworkFromRun(pack, latest));
+  });
+
+  router.get('/frameworks/:id/report', authorize(...ALL_ROLES), (req, res) => {
+    const pack = getFrameworkPack(String(req.params.id));
+    if (!pack) {
+      res.status(404).json({ message: `프레임워크 팩을 찾을 수 없습니다: ${req.params.id}` });
+      return;
+    }
+    const latest = store.getLatestEvaluationRun();
+    if (!latest) {
+      res.status(404).json({ message: '리포트를 생성할 평가 결과가 없습니다.' });
+      return;
+    }
+    const view = evaluateFrameworkFromRun(pack, latest);
+    const provenance = buildProvenance(store, latest);
+    const format = String(req.query.format ?? 'md').toLowerCase();
+    const baseName = `AuditPulse-${pack.manifest.id}-${latest.id}`;
+    store.addAuditLog(actorName(req), 'FRAMEWORK_REPORT_EXPORTED', pack.manifest.id, `eval=${latest.id}, format=${format}`);
+
+    if (format === 'md' || format === 'markdown') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.md"`);
+      res.send(generateFrameworkMarkdownReport(view, provenance));
+      return;
+    }
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.json"`);
+      res.json({ provenance, ...view });
+      return;
+    }
+    res.status(400).json({ message: '지원 포맷: md, json' });
+  });
+
+  // 8-2b. 사내 보안정책 매핑 · 비교분석 워크벤치 (Claude LLM 해석 + 휴리스틱 폴백 + 결정론적 대조)
+  interface StoredPolicyMapping {
+    policyName: string;
+    policyText: string;
+    interpreterMode: 'CLAUDE_LLM' | 'HEURISTIC' | 'HYBRID';
+    clauses: MappedPolicyClause[];
+  }
+
+  const loadStoredPolicyMapping = (): StoredPolicyMapping | null => {
+    const raw = store.getMeta('internal_policy_mapping', '');
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as StoredPolicyMapping;
+    } catch {
+      return null;
+    }
+  };
+
+  router.get('/policy-mapper/sample', authorize(...ALL_ROLES), (_req, res) => {
+    res.json({
+      policyName: SAMPLE_INTERNAL_POLICY_NAME,
+      policyText: SAMPLE_INTERNAL_POLICY_TEXT,
+      llmReady: apiKeyPresent() && getRuntimeLlmSettings().enabled,
+    });
+  });
+
+  router.get('/policy-mapper/current', authorize(...ALL_ROLES), (_req, res) => {
+    const saved = loadStoredPolicyMapping();
+    const llmReady = apiKeyPresent() && getRuntimeLlmSettings().enabled;
+    if (!saved) {
+      res.json({ analysis: null, llmReady });
+      return;
+    }
+    const latestRun = store.getLatestEvaluationRun();
+    if (!latestRun) {
+      res.json({ analysis: null, llmReady });
+      return;
+    }
+    const analysis = evaluateMappedPolicy({
+      ...saved,
+      posture: store.getCurrentPosture(),
+      latestRun,
+      rules: store.getAllRules(),
+      frameworkPacks: listFrameworkPacks(),
+    });
+    res.json({ analysis, llmReady });
+  });
+
+  router.post('/policy-mapper/analyze', authorize(...WRITE_POSTURE_ROLES), async (req, res) => {
+    const body = (req.body ?? {}) as { policyName?: string; policyText?: string; useLlm?: boolean };
+    const policyText = typeof body.policyText === 'string' ? body.policyText.trim() : '';
+    if (policyText.length < 10) {
+      res.status(400).json({ message: '분석할 사내 보안정책 내용을 10자 이상 입력해 주세요.' });
+      return;
+    }
+    const policyName =
+      typeof body.policyName === 'string' && body.policyName.trim()
+        ? body.policyName.trim().slice(0, 120)
+        : '사내 보안정책';
+    const latestRun = store.getLatestEvaluationRun();
+    if (!latestRun) {
+      res.status(404).json({ message: '비교할 평가 결과가 아직 없습니다.' });
+      return;
+    }
+
+    const rules = store.getAllRules();
+    const { clauses, interpreterMode } = await mapInternalPolicyClauses(policyText, rules, {
+      useLlm: body.useLlm !== false,
+    });
+
+    const stored: StoredPolicyMapping = { policyName, policyText, interpreterMode, clauses };
+    store.setMeta('internal_policy_mapping', JSON.stringify(stored));
+    store.addAuditLog(
+      actorName(req),
+      'POLICY_MAPPED',
+      policyName,
+      `mode=${interpreterMode}, clauses=${clauses.length}`,
+    );
+
+    const analysis = evaluateMappedPolicy({
+      ...stored,
+      posture: store.getCurrentPosture(),
+      latestRun,
+      rules,
+      frameworkPacks: listFrameworkPacks(),
+    });
+    res.json({ analysis, llmReady: apiKeyPresent() && getRuntimeLlmSettings().enabled });
+  });
+
+  router.put('/policy-mapper/clauses', authorize(...WRITE_POSTURE_ROLES), (req, res) => {
+    const saved = loadStoredPolicyMapping();
+    const latestRun = store.getLatestEvaluationRun();
+    if (!saved || !latestRun) {
+      res.status(404).json({ message: '먼저 사내 보안정책 분석을 실행해 주세요.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { clauses?: MappedPolicyClause[] };
+    if (!Array.isArray(body.clauses)) {
+      res.status(400).json({ message: 'clauses 배열이 필요합니다.' });
+      return;
+    }
+    const updated: StoredPolicyMapping = {
+      ...saved,
+      clauses: body.clauses.map((c) => ({ ...c, mappedBy: c.mappedBy === 'UNMAPPED' && c.condition ? 'MANUAL' : c.mappedBy })),
+    };
+    store.setMeta('internal_policy_mapping', JSON.stringify(updated));
+    store.addAuditLog(actorName(req), 'POLICY_MAPPING_UPDATED', saved.policyName, `clauses=${updated.clauses.length}`);
+
+    const analysis = evaluateMappedPolicy({
+      ...updated,
+      posture: store.getCurrentPosture(),
+      latestRun,
+      rules: store.getAllRules(),
+      frameworkPacks: listFrameworkPacks(),
+    });
+    res.json({ analysis });
+  });
+
+  router.post('/policy-mapper/publish-pack', authorize(...COMPLIANCE_ROLES), (req, res) => {
+    const saved = loadStoredPolicyMapping();
+    const latestRun = store.getLatestEvaluationRun();
+    if (!saved || !latestRun) {
+      res.status(404).json({ message: '등록할 사내 보안정책 매핑 결과가 없습니다.' });
+      return;
+    }
+    const analysis = evaluateMappedPolicy({
+      ...saved,
+      posture: store.getCurrentPosture(),
+      latestRun,
+      rules: store.getAllRules(),
+      frameworkPacks: listFrameworkPacks(),
+    });
+    const published = publishInternalPolicyFrameworkPack(analysis);
+    store.addAuditLog(
+      actorName(req),
+      'INTERNAL_POLICY_PACK_PUBLISHED',
+      'internal-policy',
+      `controls=${published.controlCount}, mappedRules=${published.mappedRuleCount}`,
+    );
+    res.json({ published, frameworkId: 'internal-policy' });
   });
 
   // 8-3. 상시 점검 운영 리포트 (추이 · 상태 이탈 Drift · 개선과제 · 증적 만료 캘린더 · 에이전트 가동성)

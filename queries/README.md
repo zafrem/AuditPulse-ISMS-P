@@ -1,7 +1,7 @@
 # AuditPulse DataHub 선언형 쿼리 팩 가이드
 
 회사마다 **Snowflake · Splunk · 사내 데이터 레이크**의 DB명, 인덱스명, 컬럼명, 코드값이 모두 다릅니다.
-AuditPulse는 **표준 출력 계약(Canonical Result Contract)**과 **선언형 YAML 쿼리 팩**을 분리하여, **TypeScript 코드를 한 줄도 수정하지 않고** YAML 파일만 회사 스키마에 맞춰 연동할 수 있도록 설계했습니다.
+AuditPulse는 **표준 출력 계약(Canonical Result Contract)**과 **선언형 YAML 쿼리 팩**을 분리하여, **TypeScript 코드를 한 줄도 수정하지 않고** YAML 파일만 회사 스키마에 맞춰 연동할 수 있도록 설계했습니다. 수집된 공통 팩트는 ISMS-P · ISO 27001 · SOC 2 · 사내 보안정책 평가에 동시에 활용됩니다.
 
 ---
 

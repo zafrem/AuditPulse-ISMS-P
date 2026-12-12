@@ -1,0 +1,22 @@
+{
+  "id": "pci-dss",
+  "name": "PCI-DSS v4.0 (지불카드 산업 데이터 보안 표준)",
+  "shortName": "PCI-DSS",
+  "version": "4.0.1-starter",
+  "jurisdiction": "GLOBAL",
+  "category": "certification",
+  "description": "신용카드 결제 데이터(PAN·CHD)를 처리·저장·전송하는 기업 대상 PCI-DSS v4.0 12대 요구사항 Crosswalk 스타터 팩",
+  "controlsFile": "controls.csv",
+  "crosswalkFile": "crosswalk.json",
+  "docs": {
+    "guide": "docs/GUIDE.md"
+  },
+  "domains": [
+    "1. 안전한 네트워크·시스템 유지",
+    "2. 카드회원 데이터 보호",
+    "3. 취약점 관리 프로그램 유지",
+    "4. 강력한 접근통제 구현",
+    "5. 네트워크 정기 모니터링·테스트",
+    "6. 정보보호 정책 유지"
+  ]
+}

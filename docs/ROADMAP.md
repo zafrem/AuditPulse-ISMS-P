@@ -1,8 +1,8 @@
-# AuditPulse-ISMS-P 구현 현황 점검 및 추가 구현 로드맵
+# AuditPulse 구현 현황 점검 및 추가 구현 로드맵
 
 - **점검 기준일**: 2026-12-12
-- **대조 기준**: [docs/SRS.md](SRS.md) (v0.2), [docs/ismsp-controls.csv](ismsp-controls.csv) (공식 101개 인증기준)
-- **검증 상태**: `npm run build` 3개 워크스페이스 통과 · `npm test` 61/61 통과 (서버 37 + 에이전트 24)
+- **대조 기준**: [docs/SRS.md](SRS.md) (v0.2), [frameworks/isms-p/controls.csv](../frameworks/isms-p/controls.csv) (ISMS-P 공식 101개 기준), [frameworks/README.md](../frameworks/README.md) (멀티 프레임워크 팩)
+- **검증 상태**: `npm run build` 3개 워크스페이스 통과 · `npm test` 65/65 통과 (서버 41 + 에이전트 24)
 
 ---
 
@@ -17,7 +17,7 @@
 | `FR-LAW-001` | 법령 정기 자동 수집 | **완료** | `lawPipeline.ts`, `lawSync.ts` — Open API(`LAW_API_OC`) 정기 수집 + 로컬 `laws/*.md` 폴백 |
 | `FR-LAW-002` | 조항 단위 파싱 및 버전 관리 | **완료** | `lawParser.ts` — `## 제N조` 단위 파싱 및 `law_snapshots` 버전 저장 |
 | `FR-LAW-003` | 개정 자동 감지 (Diff) | **완료** | `lawDiff.ts` — 조문 신설·개정·삭제 감지 및 영향 규칙 식별 |
-| `FR-LAW-004` | ISMS-P 기준 마스터 및 매핑 | **완료** | `docs/ismsp-controls.csv` 101개 마스터 및 105개 내장 규칙(자동 23 + 정형·증적 82)으로 **101/101(100%) 커버리지 달성** (미검증 0건, 스키마 오류 0건) |
+| `FR-LAW-004` | ISMS-P 기준 마스터 및 매핑 | **완료** | `frameworks/isms-p/controls.csv` 101개 마스터 및 105개 내장 규칙(자동 23 + 정형·증적 82)으로 **101/101(100%) 커버리지 달성** + `frameworks/iso27001`, `frameworks/soc2` 멀티 프레임워크 팩 확장 |
 | `FR-LAW-005` | AI 기반 규칙 변경 초안 생성 | **완료** | `lawPipeline.ts`, `llm.ts` — Claude API 기반 공개 법령 Diff 초안 생성(사내 현황 미전송) |
 | `FR-LAW-006` | 규칙 승인 워크플로우 (HITL) | **완료** | `DRAFT → Dry-Run → 승인/반려` 강제, 자동 반영 경로 원천 차단 |
 | `FR-LAW-007` | 수동 규칙 편집 및 시뮬레이션 | **부분** | 대기 초안 편집(`PATCH /laws/proposals/:id`)은 완료. **신규 커스텀 규칙 생성(`POST /rules`)·활성 규칙 직접 편집 UI는 미구현** |
@@ -49,7 +49,7 @@
 
 ## 2. ISMS-P 101개 통제항목 커버리지 현황
 
-현재 [docs/ismsp-controls.csv](ismsp-controls.csv) 기준 **101개 공식 인증기준 전체(100.0%)**가 105개 내장 규칙과 연결되어 있습니다(`unverifiedRules = 0`, `invalidRules = 0`). 확장된 72개 항목은 기본값이 `null`(`UNKNOWN`)이므로 실제 입력과 증적이 등록되기 전까지 거짓 `PASS`를 표시하지 않습니다.
+현재 [frameworks/isms-p/controls.csv](../frameworks/isms-p/controls.csv) 기준 **101개 공식 인증기준 전체(100.0%)**가 105개 내장 규칙과 연결되어 있습니다(`unverifiedRules = 0`, `invalidRules = 0`). 확장된 72개 항목은 기본값이 `null`(`UNKNOWN`)이므로 실제 입력과 증적이 등록되기 전까지 거짓 `PASS`를 표시하지 않습니다.
 
 | ISMS-P 영역 | 공식 기준 | 규칙 연결 | 커버리지 | 자동/수동 구성 |
 | --- | ---: | ---: | ---: | --- |

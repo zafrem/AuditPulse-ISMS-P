@@ -1,9 +1,11 @@
-# AuditPulse-ISMS-P 소프트웨어 요구사항 명세서 (SRS)
+# AuditPulse 소프트웨어 요구사항 명세서 (SRS)
 
-- **문서 버전**: v0.2 (Draft — Agent Manager · Protobuf 분산 수집 설계 반영)
+- **문서 버전**: v0.2 (초기 설계 기준선 — ISMS-P 핵심 요구사항 및 Agent Manager · Protobuf 분산 수집 설계)
 - **작성일**: 2026-12-11
-- **대상 시스템**: AuditPulse-ISMS-P (ISMS-P 법령 수집 및 정형 현황 기반 자동 진단·리포팅 시스템)
+- **대상 시스템**: AuditPulse (멀티 프레임워크 상시 컴플라이언스 플랫폼 · ISMS-P 기본 탑재)
 - **작성 기준**: ISO/IEC/IEEE 29148 기반 실무형 SRS
+
+> **안내**: 본 SRS는 초기 설계 기준선이며, 이후 확장된 멀티 프레임워크(`ISMS-P · ISO 27001 · SOC 2`), DataHub YAML 수집기, 초경량 Webhook 수신기, 상시 점검 운영 리포트, 사내 보안정책 매핑(AI)의 최신 구현 현황은 [docs/ROADMAP.md](ROADMAP.md)와 [docs/ARCHITECTURE.md](ARCHITECTURE.md)를 참고하세요.
 
 ---
 

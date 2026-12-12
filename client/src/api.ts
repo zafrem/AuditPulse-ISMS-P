@@ -9,7 +9,9 @@ import type {
   EvaluationRun,
   FactConflict,
   FactFieldDefinition,
+  FrameworkPackOverview,
   LawBaseline,
+  PolicyMappingAnalysis,
   InventoryRecommendationReport,
   InventorySystem,
   LawGapReport,
@@ -186,6 +188,30 @@ export const api = {
       ruleAutomation: { auto: number; partial: number; manual: number };
       invalidRules: Array<{ ruleId: string; errors: string[] }>;
     }>('/api/v1/coverage'),
+  getFrameworks: () => request<{ frameworks: FrameworkPackOverview[] }>('/api/v1/frameworks'),
+  downloadFrameworkReport: async (id: string, format: 'md' | 'json') =>
+    api.downloadFile(`/api/v1/frameworks/${encodeURIComponent(id)}/report?format=${format}`, `framework-${id}.${format}`),
+  getPolicyMapperSample: () =>
+    request<{ policyName: string; policyText: string; llmReady: boolean }>('/api/v1/policy-mapper/sample'),
+  getCurrentPolicyMapping: () =>
+    request<{ analysis: PolicyMappingAnalysis | null; llmReady: boolean }>('/api/v1/policy-mapper/current'),
+  analyzeInternalPolicy: (payload: { policyName: string; policyText: string; useLlm: boolean }) =>
+    request<{ analysis: PolicyMappingAnalysis; llmReady: boolean }>('/api/v1/policy-mapper/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updatePolicyMappingClauses: (clauses: PolicyMappingAnalysis['clauses']) =>
+    request<{ analysis: PolicyMappingAnalysis }>('/api/v1/policy-mapper/clauses', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clauses }),
+    }),
+  publishInternalPolicyPack: () =>
+    request<{ published: { packDir: string; controlCount: number; mappedRuleCount: number }; frameworkId: string }>(
+      '/api/v1/policy-mapper/publish-pack',
+      { method: 'POST' },
+    ),
   getLlmSettings: () => request<LlmSettings>('/api/v1/settings/llm'),
   saveLlmSettings: (patch: Partial<LlmSettings>) =>
     request<LlmSettings>('/api/v1/settings/llm', {

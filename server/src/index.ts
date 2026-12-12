@@ -95,8 +95,8 @@ const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
   const { app, agentManager, store } = createApp();
   app.listen(PORT, () => {
-    console.log(`[AuditPulse-ISMS-P] HTTP 대시보드/API 실행 중: http://localhost:${PORT}`);
-    console.log(`[AuditPulse-ISMS-P] 상시 자동 분석 주기: ${INTERVAL_SECONDS}초`);
+    console.log(`[AuditPulse] HTTP 대시보드/API 실행 중: http://localhost:${PORT}`);
+    console.log(`[AuditPulse] 상시 자동 분석 주기: ${INTERVAL_SECONDS}초`);
   });
 
   // 법령 정기 자동 수집 (기본 24시간, LAW_SYNC_INTERVAL_HOURS=0 으로 비활성화)
@@ -105,9 +105,9 @@ if (isMain) {
   agentManager
     .startGrpcServer(GRPC_PORT)
     .then((boundPort) => {
-      console.log(`[AuditPulse-ISMS-P] gRPC Agent Manager 실행 중: 0.0.0.0:${boundPort} (auditpulse.agent.v1)`);
+      console.log(`[AuditPulse] gRPC Agent Manager 실행 중: 0.0.0.0:${boundPort} (auditpulse.agent.v1)`);
     })
     .catch((err) => {
-      console.error('[AuditPulse-ISMS-P] gRPC Agent Manager 시작 실패:', err);
+      console.error('[AuditPulse] gRPC Agent Manager 시작 실패:', err);
     });
 }

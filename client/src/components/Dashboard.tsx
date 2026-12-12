@@ -13,12 +13,19 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { EvaluationHistoryItem, EvaluationRun, RuleEvaluationItem, SchedulerStatus } from '../types';
+import type {
+  EvaluationHistoryItem,
+  EvaluationRun,
+  FrameworkPackOverview,
+  RuleEvaluationItem,
+  SchedulerStatus,
+} from '../types';
 
 interface DashboardProps {
   evaluation: EvaluationRun | null;
   history: EvaluationHistoryItem[];
   scheduler: SchedulerStatus | null;
+  frameworks?: FrameworkPackOverview[];
   onRunNow: () => Promise<void>;
   onSelectHistory: (id: string) => Promise<void>;
   onUpdateScheduler: (payload: { enabled?: boolean; intervalSeconds?: number }) => Promise<void>;
@@ -61,7 +68,7 @@ const ComplianceGauge: React.FC<{ rate: number }> = ({ rate }) => {
         <span className="gauge-pct tabular" style={{ color: strokeColor }}>
           {rate}%
         </span>
-        <span className="gauge-label">ISMS-P 준수율</span>
+        <span className="gauge-label">기준 준수율</span>
       </div>
     </div>
   );
@@ -113,6 +120,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   evaluation,
   history,
   scheduler,
+  frameworks = [],
   onRunNow,
   onSelectHistory,
   onUpdateScheduler,
@@ -243,6 +251,82 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 멀티 프레임워크 동시 준수 현황 (Collect Once, Comply Many) */}
+      {frameworks.length > 0 && (
+        <div className="card">
+          <div className="flex-between" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 className="card-title" style={{ margin: 0 }}>
+                멀티 프레임워크 동시 준수 현황 (Collect Once, Comply Many)
+              </h3>
+              <p className="text-xs text-muted" style={{ marginTop: 2 }}>
+                한 번 수집한 공통 팩트를 내장 프레임워크 팩(<code>frameworks/*</code>)별 기준에 자동 매핑한 결과입니다.
+              </p>
+            </div>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: 12,
+            }}
+          >
+            {frameworks.map((fw) => {
+              const s = fw.summary;
+              return (
+                <div
+                  key={fw.id}
+                  style={{
+                    border: '1px solid #e2e8f0',
+                    borderRadius: 10,
+                    padding: 14,
+                    background: fw.isDefault ? '#f8fafc' : '#ffffff',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div className="flex-between">
+                    <div>
+                      <strong>{fw.shortName}</strong>{' '}
+                      <span className="badge badge-na">{fw.jurisdiction}</span>
+                    </div>
+                    <strong className="tabular" style={{ fontSize: 18, color: '#0f172a' }}>
+                      {s ? `${s.complianceRate}%` : '-'}
+                    </strong>
+                  </div>
+                  <div className="text-xs text-muted">{fw.name}</div>
+                  {s && (
+                    <div className="btn-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="badge badge-pass tabular">충족 {s.passCount}</span>
+                      <span className="badge badge-fail tabular">미충족 {s.failCount + s.partialCount}</span>
+                      <span className="badge badge-unknown tabular">판정불가 {s.unknownCount}</span>
+                      <span className="badge badge-na tabular">전체 {s.totalControls}</span>
+                    </div>
+                  )}
+                  <div className="btn-row" style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      onClick={() => void api.downloadFrameworkReport(fw.id, 'md')}
+                    >
+                      <Download size={13} /> 리포트 (MD)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      onClick={() => void api.downloadFrameworkReport(fw.id, 'json')}
+                    >
+                      <Download size={13} /> JSON
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Executive Overview: 원형 게이지 + KPI 3카드 + 추이 스파크라인 */}
       <div className="exec-grid">

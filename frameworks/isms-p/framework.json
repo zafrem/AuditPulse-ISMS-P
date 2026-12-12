@@ -1,0 +1,21 @@
+{
+  "id": "isms-p",
+  "name": "ISMS-P (정보보호 및 개인정보보호 관리체계)",
+  "shortName": "ISMS-P",
+  "version": "2023-101",
+  "jurisdiction": "KR",
+  "category": "certification",
+  "isDefault": true,
+  "description": "과학기술정보통신부·개인정보보호위원회 공동고시 기반 3대 영역 101개 공식 인증기준 팩",
+  "controlsFile": "controls.csv",
+  "lawsDir": "../../laws",
+  "docs": {
+    "guide": "docs/GUIDE.md",
+    "categories": "docs/CATEGORIES.md"
+  },
+  "domains": [
+    "1. 관리체계 수립 및 운영",
+    "2. 보호대책 요구사항",
+    "3. 개인정보 처리단계별 요구사항"
+  ]
+}

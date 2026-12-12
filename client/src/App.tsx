@@ -12,6 +12,7 @@ import {
   Radio,
   Scale,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { api, clearApiToken, hasApiToken, setApiToken } from './api';
 import { Dashboard } from './components/Dashboard';
@@ -21,6 +22,7 @@ import { AgentsPanel } from './components/AgentsPanel';
 import { AuditLogPanel } from './components/AuditLogPanel';
 import { InventoryPanel } from './components/InventoryPanel';
 import { ActionsAlertsPanel } from './components/ActionsAlertsPanel';
+import { PolicyMapperPanel } from './components/PolicyMapperPanel';
 import type {
   AgentsOverviewResponse,
   AuditLogEntry,
@@ -28,18 +30,23 @@ import type {
   EvaluationRule,
   EvaluationRun,
   FactFieldDefinition,
+  FrameworkPackOverview,
   LawBaseline,
   PostureSnapshot,
   RuleDraftProposal,
   SchedulerStatus,
 } from './types';
 
-type Tab = 'dashboard' | 'actions' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
+type Tab = 'dashboard' | 'policy' | 'actions' | 'posture' | 'inventory' | 'agents' | 'laws' | 'audit';
 
 const TAB_META: Record<Tab, { title: string; subtitle: string }> = {
   dashboard: {
     title: '컴플라이언스 대시보드 · 리포트',
-    subtitle: 'ISMS-P 3대 영역 준수율, 상시 자동 분석 상태 및 공식 리포트·심사 제출 자료 추출',
+    subtitle: '멀티 프레임워크(ISMS-P · ISO 27001 · SOC 2) 상시 자동 분석, 운영 리포트 및 심사 제출 자료 추출',
+  },
+  policy: {
+    title: '사내 보안정책 매핑 · 비교분석 (AI)',
+    subtitle: '사내 정책 문서를 LLM·휴리스틱으로 정형 팩트에 매핑해 현재 환경과 대조하고 외부 인증 대비 보강점을 찾습니다',
   },
   actions: {
     title: '개선 과제 · 외부 알림',
@@ -81,22 +88,25 @@ export default function App() {
   const [agentsData, setAgentsData] = useState<AgentsOverviewResponse | null>(null);
   const [openActionCount, setOpenActionCount] = useState<number>(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [frameworks, setFrameworks] = useState<FrameworkPackOverview[]>([]);
   const [authInfo, setAuthInfo] = useState<{ authEnabled: boolean; actor: { name: string; role: string } } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [schemaRes, postureRes, evalRes, lawRes, schedRes, agentsRes, actionsRes, logRes, meRes] = await Promise.all([
-      api.getSchema(),
-      api.getPosture(),
-      api.getEvaluations(),
-      api.getLaws(),
-      api.getScheduler(),
-      api.getAgents(),
-      api.getActions(),
-      api.getAuditLogs(),
-      api.getAuthMe().catch(() => null),
-    ]);
+    const [schemaRes, postureRes, evalRes, lawRes, schedRes, agentsRes, actionsRes, logRes, meRes, fwRes] =
+      await Promise.all([
+        api.getSchema(),
+        api.getPosture(),
+        api.getEvaluations(),
+        api.getLaws(),
+        api.getScheduler(),
+        api.getAgents(),
+        api.getActions(),
+        api.getAuditLogs(),
+        api.getAuthMe().catch(() => null),
+        api.getFrameworks().catch(() => ({ frameworks: [] })),
+      ]);
     setSchema(schemaRes.fields);
     setPosture(postureRes);
     setEvaluation(evalRes.latest);
@@ -109,6 +119,7 @@ export default function App() {
     setAgentsData(agentsRes);
     setOpenActionCount(actionsRes.summary.open + actionsRes.summary.inProgress);
     setAuditLogs(logRes.logs);
+    setFrameworks(fwRes.frameworks);
     if (meRes) setAuthInfo(meRes);
   }, []);
 
@@ -138,7 +149,7 @@ export default function App() {
             </div>
             <div>
               <div className="brand-name">AuditPulse</div>
-              <div className="brand-sub">ISMS-P Compliance Engine</div>
+              <div className="brand-sub">Continuous Compliance Engine</div>
             </div>
           </div>
 
@@ -155,6 +166,12 @@ export default function App() {
                 {evaluation && (
                   <span className="nav-badge nav-badge-cyan tabular">{evaluation.summary.complianceRate}%</span>
                 )}
+              </button>
+
+              <button className={`nav-tab ${tab === 'policy' ? 'active' : ''}`} onClick={() => setTab('policy')}>
+                <span className="nav-tab-left">
+                  <Sparkles size={17} /> 사내 정책 매핑 (AI)
+                </span>
               </button>
 
               <button className={`nav-tab ${tab === 'actions' ? 'active' : ''}`} onClick={() => setTab('actions')}>
@@ -283,6 +300,7 @@ export default function App() {
               evaluation={evaluation}
               history={history}
               scheduler={scheduler}
+              frameworks={frameworks}
               onRunNow={async () => {
                 const run = await api.runEvaluationNow();
                 setEvaluation(run);
@@ -298,6 +316,8 @@ export default function App() {
               }}
             />
           )}
+
+          {tab === 'policy' && <PolicyMapperPanel schema={schema} onPackPublished={loadAll} />}
 
           {tab === 'actions' && <ActionsAlertsPanel onUpdated={loadAll} />}
 

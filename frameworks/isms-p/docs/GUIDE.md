@@ -49,7 +49,7 @@
 
 ## 3. 인증기준 구조 (3개 영역 · 101개 항목)
 
-공식 기준 목록은 [docs/ismsp-controls.csv](ismsp-controls.csv)에, **21개 세부 카테고리별 상세 기본 지식·법령 기준·대표 증적·주의사항**은 [docs/ISMSP-CATEGORIES.md](ISMSP-CATEGORIES.md)에 정리되어 있습니다.
+공식 기준 목록은 [controls.csv](../controls.csv)에, **21개 세부 카테고리별 상세 기본 지식·법령 기준·대표 증적·주의사항**은 [CATEGORIES.md](CATEGORIES.md)에 정리되어 있습니다.
 
 ### 3.1 영역별 구성 요약
 

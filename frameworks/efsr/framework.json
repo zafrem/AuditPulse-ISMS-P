@@ -1,0 +1,20 @@
+{
+  "id": "efsr",
+  "name": "금융권 전자금융감독규정 (EFSR)",
+  "shortName": "전자금융규정",
+  "version": "2025-starter",
+  "jurisdiction": "KR",
+  "category": "regulation",
+  "description": "금융회사·전자금융업자(핀테크·PG) 대상 금융위원회 전자금융감독규정 핵심 안전성 확보 기준 Crosswalk 스타터 팩",
+  "controlsFile": "controls.csv",
+  "crosswalkFile": "crosswalk.json",
+  "docs": {
+    "guide": "docs/GUIDE.md"
+  },
+  "domains": [
+    "1. 인력·조직·위험관리",
+    "2. 망분리·접근통제·단말",
+    "3. 암호화·개발·운영·전자금융",
+    "4. 취약점·관제·재해복구·클라우드"
+  ]
+}
